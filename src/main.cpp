@@ -8,6 +8,8 @@
 #include "camera.h"
 #include "shader.h"
 #include "stb_image_write.h"
+#include <sstream>
+#include "hud.h"
 
 const int WINDOW_WIDTH = 800;
 const int WINDOW_HEIGHT = 600;
@@ -97,6 +99,10 @@ int main() {
     glEnable(GL_DEPTH_TEST);
     lastFrame = static_cast<float>(glfwGetTime());
 
+    //Intialize the HUD
+    HudRenderer hud;
+    hud.init();
+
     while (!glfwWindowShouldClose(window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
         deltaTime = currentFrame - lastFrame;
@@ -109,20 +115,24 @@ int main() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
 
-        int w, h;
-        glfwGetFramebufferSize(window, &w, &h);
-        if (w > 0 && h > 0) { // skip drawing when minimized
-            shader.use();
-            glm::mat4 projection = glm::perspective(glm::radians(camera.Zoom),
-                static_cast<float>(w) / static_cast<float>(h), 0.1f, 100.0f);
-            shader.setMat4("projection", projection);
-            shader.setMat4("view", camera.GetViewMatrix());
+        shader.use();
+        glm::mat4 projection = glm::perspective(glm::radians(camera.Zoom),
+            static_cast<float>(WINDOW_WIDTH) / static_cast<float>(WINDOW_HEIGHT), 0.1f, 100.0f);
+        shader.setMat4("projection", projection);
+        shader.setMat4("view", camera.GetViewMatrix());
 
-            glBindVertexArray(vao);
-            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, (void*)0);
+        glBindVertexArray(vao);
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, (void*)0);
 
-            if (takeScreenshot) saveScreenshot(window);
-        }
+        std::ostringstream fps;
+        fps<<"FPS: "<< int(1/deltaTime);
+        glDisable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+        hud.drawText(fps.str(),10,10,2.0f,glm::vec4(1.0f),WINDOW_WIDTH,WINDOW_HEIGHT);
+        glDisable(GL_BLEND);
+        if (takeScreenshot) saveScreenshot(window);
         takeScreenshot = false;
 
         glfwSwapBuffers(window);
@@ -131,6 +141,7 @@ int main() {
     glDeleteVertexArrays(1, &vao);
     glDeleteBuffers(1, &vbo);
     glDeleteBuffers(1, &ibo);
+    hud.cleanup();
     glfwTerminate();
     return 0;
 }
