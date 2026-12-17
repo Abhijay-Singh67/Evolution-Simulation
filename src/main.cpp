@@ -10,6 +10,7 @@
 #include "stb_image_write.h"
 #include <sstream>
 #include "hud.h"
+#include "objects.h"
 
 const int WINDOW_WIDTH = 800;
 const int WINDOW_HEIGHT = 600;
@@ -42,10 +43,6 @@ int main() {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-#ifdef __APPLE__
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
-#endif
-
     GLFWwindow* window = glfwCreateWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "LearnOpenGL", NULL, NULL);
     if (window == NULL) {
         std::cout << "Failed to create GLFW window" << std::endl;
@@ -57,18 +54,21 @@ int main() {
     glfwSetCursorPosCallback(window, mouse_callback);
     glfwSetScrollCallback(window, scroll_callback);
     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) {
         std::cout << "Failed to initialize GLAD" << std::endl;
         glfwTerminate();
         return -1;
     }
 
-    std::vector<glm::vec2> vertices = {
-        glm::vec2( 0.5f,  0.5f), // 0: top right
-        glm::vec2(-0.5f,  0.5f), // 1: top left
-        glm::vec2( 0.5f, -0.5f), // 2: bottom right
-        glm::vec2(-0.5f, -0.5f)  // 3: bottom left
+    std::vector<glm::vec3> vertices = {
+        glm::vec3( 0.5f,  0.5f, 0.0f), // 0: top right
+        glm::vec3(0.0f), //Normal placeholder
+        glm::vec3(-0.5f,  0.5f, 0.0f), // 1: top left
+        glm::vec3(0.0f), //Normal placeholder
+        glm::vec3( 0.5f, -0.5f, 0.0f), // 2: bottom right
+        glm::vec3(0.0f), //Normal placeholder
+        glm::vec3(-0.5f, -0.5f, 0.0f),  // 3: bottom left
+        glm::vec3(0.0f) //Normal placeholder
     };
 
     std::vector<unsigned int> indices = {
@@ -76,23 +76,8 @@ int main() {
         0, 3, 2  // second triangle
     };
 
-    unsigned int vao, vbo, ibo;
-    glGenVertexArrays(1, &vao);
-    glGenBuffers(1, &vbo);
-    glGenBuffers(1, &ibo);
-
-    glBindVertexArray(vao);
-
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(glm::vec2), vertices.data(), GL_STATIC_DRAW);
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(unsigned int), indices.data(), GL_STATIC_DRAW);
-
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(glm::vec2), (void*)0);
-    glEnableVertexAttribArray(0);
-
-    glBindVertexArray(0);
+    Mesh quad = Mesh(vertices, indices);
+    Object object = Object(quad,glm::vec3(0.0f),glm::vec3(0.0f, 90.0f,0.0f),glm::vec3(1.0f));
 
     Shader shader("src/shader.vs", "src/shader.fs", false);
 
@@ -115,14 +100,14 @@ int main() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
 
+        //Issue the Draw Calls
         shader.use();
         glm::mat4 projection = glm::perspective(glm::radians(camera.Zoom),
             static_cast<float>(WINDOW_WIDTH) / static_cast<float>(WINDOW_HEIGHT), 0.1f, 100.0f);
         shader.setMat4("projection", projection);
         shader.setMat4("view", camera.GetViewMatrix());
-
-        glBindVertexArray(vao);
-        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, (void*)0);
+        shader.setMat4("model",object.getModel());
+        object.draw();
 
         std::ostringstream fps;
         fps<<"FPS: "<< int(1/deltaTime);
@@ -137,10 +122,6 @@ int main() {
 
         glfwSwapBuffers(window);
     }
-
-    glDeleteVertexArrays(1, &vao);
-    glDeleteBuffers(1, &vbo);
-    glDeleteBuffers(1, &ibo);
     hud.cleanup();
     glfwTerminate();
     return 0;
