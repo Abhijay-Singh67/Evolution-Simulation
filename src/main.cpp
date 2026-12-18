@@ -5,6 +5,7 @@
 #include <iostream>
 #include <vector>
 #include <ctime>
+#include <algorithm>
 #include "camera.h"
 #include "shader.h"
 #include "stb_image_write.h"
@@ -13,9 +14,10 @@
 #include "objects.h"
 #include "perlin.h"
 #include "meshLoader.h"
+#include "poissonDiskSampling.h"
 
-const int WINDOW_WIDTH = 800;
-const int WINDOW_HEIGHT = 600;
+const int WINDOW_WIDTH = 1280;
+const int WINDOW_HEIGHT = 720;
 
 Camera camera(glm::vec3(32.0f, 20.0f, 75.0f),glm::vec3(0.0f, 1.0f, 0.0f),-90.0f, -30.0f);
 
@@ -83,11 +85,13 @@ int main() {
 
     FractalBrownianMotion fbm = FractalBrownianMotion(OCTAVES, BASE_FREQUENCY, PERSISTENCE, LACUNARITY);
 
-    //Generate the heightMap for the plane
+    //Generate the NoiseMap for the plane
+    std::vector<float> noiseMap;
     std::pair<int,int> diff[4] = {{0,0},{0,1},{1,0},{1,1}};
     for(int z=0; z<GRID_SIZE; z++){
         for(int x=0; x<GRID_SIZE; x++){
             float noise = AMPLITUDE*fbm.evaluate(x,z)+1.25f;
+            noiseMap.push_back(noise);
             for(const auto& [i,j]:diff){
                 vertices.push_back(glm::vec3(x+i,noise,z+j));
             }
@@ -154,6 +158,22 @@ int main() {
 
     MeshLoader::loadFBX("tree.fbx",treeVertices, treeIndices, treeMaterials);
     Mesh tree = Mesh(treeVertices, treeIndices);
+
+    //Generate the valid positions for the trees
+    std::vector<glm::vec2> points;
+    PoissonDiskSampling::generatePoints(points, GRID_SIZE, GRID_SIZE, 20.0f);
+    std::vector<int> removeList;
+    //Remove the points that fall in water
+    points.erase(
+        std::remove_if(points.begin(), points.end(),
+            [&](const glm::vec2& p) {
+                int x = std::floor(p.x);
+                int z = std::floor(p.y);
+
+                return noiseMap[GRID_SIZE * z + x] < 0.0f;
+            }),
+        points.end()
+    );
     //Bind the material list to the tree VAO
     glBindVertexArray(tree.vao);
     unsigned int mat;
@@ -163,7 +183,16 @@ int main() {
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), (void*)0);
     glEnableVertexAttribArray(2);
     glBindVertexArray(0);
-    Object Tree = Object(tree, glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(0.005f));//Very the size between 0.003 to 0.005
+    //Send in the positions of the trees
+    unsigned int pos;
+    glBindVertexArray(tree.vao);
+    glGenBuffers(1, &pos);
+    glBindBuffer(GL_ARRAY_BUFFER, pos);
+    glBufferData(GL_ARRAY_BUFFER, points.size()*sizeof(glm::vec2), points.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(glm::vec2), (void*)0);
+    glEnableVertexAttribArray(3);
+    glVertexAttribDivisor(3, 1);
+    glBindVertexArray(0);
 
     Shader shader("src/shader.vs", "src/shader.fs", false);
     lastFrame = static_cast<float>(glfwGetTime());
@@ -197,8 +226,9 @@ int main() {
         treeShader.use();
         treeShader.setMat4("projection", projection);
         treeShader.setMat4("view", camera.GetViewMatrix());
-        treeShader.setMat4("model",Tree.getModel());
-        Tree.draw();
+        glBindVertexArray(tree.vao);
+        glDrawElementsInstanced(GL_TRIANGLES, tree.indices.size(), GL_UNSIGNED_INT, (void*)0, points.size());
+        glBindVertexArray(0);
 
         hud.beginFrame(window);
         std::ostringstream fps;

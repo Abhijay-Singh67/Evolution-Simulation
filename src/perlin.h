@@ -24,10 +24,9 @@ class PerlinNoise2D{
     }
 
     public:
-        PerlinNoise2D(){
+        PerlinNoise2D(int seed = 42){
             for(int i=0; i<256; i++) perm.push_back(i);
-            std::random_device rd;
-            std::mt19937 gen(rd());
+            std::mt19937 gen(seed);
             std::shuffle(perm.begin(), perm.end(), gen);
             for(int i=0; i<256;i++) perm.push_back(perm[i]);
         }
