@@ -56,10 +56,8 @@ class Mesh{
             glBufferData(GL_ARRAY_BUFFER, vertices.size()*sizeof(glm::vec3), vertices.data(), GL_STATIC_DRAW);
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
             glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size()*sizeof(unsigned int), indices.data(),GL_STATIC_DRAW);
-            glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,2*sizeof(glm::vec3),(void*)0);
+            glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(glm::vec3),(void*)0);
             glEnableVertexAttribArray(0);
-            glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,2*sizeof(glm::vec3),(void*)sizeof(glm::vec3));
-            glEnableVertexAttribArray(1);
             glBindVertexArray(0);
             newid++;
             activeMeshes++;
@@ -73,16 +71,23 @@ class Mesh{
         }
 };
 
+enum class DrawMode{
+    TRIANGLES,
+    POINTS
+};
+
 class Object{
     public:
         Transform transform;
         Mesh* mesh;
         Object(Mesh& mesh, glm::vec3 position, glm::vec3 rotation, glm::vec3 scale) : transform(position,rotation,scale),mesh(&mesh){}
 
-        void draw(){
+        void draw(DrawMode drawMode = DrawMode::TRIANGLES){
+            GLenum mode[2] = {GL_TRIANGLES, GL_POINTS};
             //Assuming shader has been bound and uniforms set, for now
             glBindVertexArray(mesh->vao);
-            glDrawElements(GL_TRIANGLES,mesh->indices.size(),GL_UNSIGNED_INT,(void*)0);
+            glPointSize(5.0f);
+            glDrawElements(mode[static_cast<int>(drawMode)],mesh->indices.size(),GL_UNSIGNED_INT,(void*)0);
             glBindVertexArray(0);
         }
 

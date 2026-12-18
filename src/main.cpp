@@ -11,11 +11,12 @@
 #include <sstream>
 #include "hud.h"
 #include "objects.h"
+#include "perlin.h"
 
 const int WINDOW_WIDTH = 800;
 const int WINDOW_HEIGHT = 600;
 
-Camera camera(glm::vec3(0.0f, 0.0f, 3.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, 0.0f);
+Camera camera(glm::vec3(32.0f, 20.0f, 75.0f),glm::vec3(0.0f, 1.0f, 0.0f),-90.0f, -30.0f);
 
 float lastX = WINDOW_WIDTH / 2.0f;
 float lastY = WINDOW_HEIGHT / 2.0f;
@@ -29,18 +30,33 @@ bool pKeyWasPressed = false;
 bool wireframe = false;
 bool zKeyWasPressed = false;
 
+//HUD DISPLAY
+HudRenderer hud;
+bool hudMode = false;
+
 void framebuffer_size_callback(GLFWwindow* window, int width, int height);
 void mouse_callback(GLFWwindow* window, double xposIn, double yposIn);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 void processInput(GLFWwindow* window);
 void saveScreenshot(GLFWwindow* window);
+void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods);
+void char_callback(GLFWwindow* window, unsigned int codepoint);
+
+//TERRAIN PARAMETERS
+int GRID_SIZE=128;
+float OCTAVES = 5;
+float BASE_FREQUENCY = 0.025;
+int octaves = 5;
+float LACUNARITY = 2;
+float PERSISTENCE = 0.5;
+float AMPLITUDE = 6.0f;
 
 int main() {
     if (!glfwInit()) {
         std::cout << "Failed to initialize GLFW" << std::endl;
         return -1;
     }
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     GLFWwindow* window = glfwCreateWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "LearnOpenGL", NULL, NULL);
@@ -54,38 +70,87 @@ int main() {
     glfwSetCursorPosCallback(window, mouse_callback);
     glfwSetScrollCallback(window, scroll_callback);
     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    glfwSetKeyCallback(window, key_callback);
+    glfwSetCharCallback(window, char_callback);
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) {
         std::cout << "Failed to initialize GLAD" << std::endl;
         glfwTerminate();
         return -1;
     }
 
-    std::vector<glm::vec3> vertices = {
-        glm::vec3( 0.5f,  0.5f, 0.0f), // 0: top right
-        glm::vec3(0.0f), //Normal placeholder
-        glm::vec3(-0.5f,  0.5f, 0.0f), // 1: top left
-        glm::vec3(0.0f), //Normal placeholder
-        glm::vec3( 0.5f, -0.5f, 0.0f), // 2: bottom right
-        glm::vec3(0.0f), //Normal placeholder
-        glm::vec3(-0.5f, -0.5f, 0.0f),  // 3: bottom left
-        glm::vec3(0.0f) //Normal placeholder
-    };
+    std::vector<glm::vec3> vertices;
+    std::vector<unsigned int> indices;
 
-    std::vector<unsigned int> indices = {
-        0, 1, 3, // first triangle
-        0, 3, 2  // second triangle
-    };
+    FractalBrownianMotion fbm = FractalBrownianMotion(OCTAVES, BASE_FREQUENCY, PERSISTENCE, LACUNARITY);
 
-    Mesh quad = Mesh(vertices, indices);
-    Object object = Object(quad,glm::vec3(0.0f),glm::vec3(0.0f, 90.0f,0.0f),glm::vec3(1.0f));
+    //Generate the heightMap for the plane
+    std::pair<int,int> diff[4] = {{0,0},{0,1},{1,0},{1,1}};
+    for(int z=0; z<GRID_SIZE; z++){
+        for(int x=0; x<GRID_SIZE; x++){
+            float noise = AMPLITUDE*fbm.evaluate(x,z)+0.75f;
+            for(const auto& [i,j]:diff){
+                vertices.push_back(glm::vec3(x+i,noise,z+j));
+            }
+        }
+    }
+
+    //Generate the indices
+    for(int z=0; z<GRID_SIZE; z++){
+        for(int x=0; x<GRID_SIZE; x++){
+            int vertex = 4*(GRID_SIZE*z+x);
+            //Top Triangle
+            indices.push_back(vertex);
+            indices.push_back(vertex+1);
+            indices.push_back(vertex+2);
+            //Bottom Triangle
+            indices.push_back(vertex+1);
+            indices.push_back(vertex+3);
+            indices.push_back(vertex+2);
+        }
+    }
+
+    //Add vertical faces at interface of Water and Land
+    //Iterating over one cell at a time
+    for(int z=0; z<GRID_SIZE; z++){
+        for(int x=0; x<GRID_SIZE; x++){
+            int cell = 4*(GRID_SIZE*z+x);
+            int rightCell = 4*(GRID_SIZE*z+x+1);
+            int bottomCell = 4*(GRID_SIZE*(z+1)+x);
+            //Generate Vertical Faces
+            //Connect current with right cell
+            if(x<GRID_SIZE-1){
+                int a = cell+2, b = cell+3, c = rightCell, d = rightCell+1;
+                //Top Triangle
+                indices.push_back(a);
+                indices.push_back(b);
+                indices.push_back(c);
+                //Bottom Triangle
+                indices.push_back(b);
+                indices.push_back(d);
+                indices.push_back(c);
+            }
+            if(z<GRID_SIZE-1){
+                //Connect current with bottom cell
+                int a = cell+1, b = bottomCell, c = cell+3, d = bottomCell+2;
+                //Top Triangle
+                indices.push_back(a);
+                indices.push_back(b);
+                indices.push_back(c);
+                //Bottom Triangle
+                indices.push_back(b);
+                indices.push_back(d);
+                indices.push_back(c);
+            }    
+        }
+    }
+
+    Mesh plane = Mesh(vertices, indices);
+    Object object = Object(plane,glm::vec3(0.0f),glm::vec3(0.0f),glm::vec3(1.0f));
 
     Shader shader("src/shader.vs", "src/shader.fs", false);
-
-    glEnable(GL_DEPTH_TEST);
     lastFrame = static_cast<float>(glfwGetTime());
 
     //Intialize the HUD
-    HudRenderer hud;
     hud.init();
 
     while (!glfwWindowShouldClose(window)) {
@@ -103,12 +168,13 @@ int main() {
         //Issue the Draw Calls
         shader.use();
         glm::mat4 projection = glm::perspective(glm::radians(camera.Zoom),
-            static_cast<float>(WINDOW_WIDTH) / static_cast<float>(WINDOW_HEIGHT), 0.1f, 100.0f);
+            static_cast<float>(WINDOW_WIDTH) / static_cast<float>(WINDOW_HEIGHT), 0.1f, 10000.0f);
         shader.setMat4("projection", projection);
         shader.setMat4("view", camera.GetViewMatrix());
         shader.setMat4("model",object.getModel());
         object.draw();
 
+        hud.beginFrame(window);
         std::ostringstream fps;
         fps<<"FPS: "<< int(1/deltaTime);
         glDisable(GL_DEPTH_TEST);
@@ -117,6 +183,8 @@ int main() {
         glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
         hud.drawText(fps.str(),10,10,2.0f,glm::vec4(1.0f),WINDOW_WIDTH,WINDOW_HEIGHT);
         glDisable(GL_BLEND);
+        glEnable(GL_DEPTH_TEST);
+        hud.endFrame();
         if (takeScreenshot) saveScreenshot(window);
         takeScreenshot = false;
 
@@ -132,28 +200,47 @@ void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
 }
 
 void processInput(GLFWwindow* window) {
-    bool zKeyIsPressed = (glfwGetKey(window, GLFW_KEY_Z) == GLFW_PRESS);
-    if (zKeyIsPressed && !zKeyWasPressed) wireframe = !wireframe;
+
+    if (hudMode || hud.wantsKeyboard())
+        return;
+
+    bool zKeyIsPressed =
+        glfwGetKey(window, GLFW_KEY_Z) == GLFW_PRESS;
+
+    if (zKeyIsPressed && !zKeyWasPressed)
+        wireframe = !wireframe;
+
     zKeyWasPressed = zKeyIsPressed;
 
-    bool pKeyIsPressed = (glfwGetKey(window, GLFW_KEY_P) == GLFW_PRESS);
-    if (pKeyIsPressed && !pKeyWasPressed) takeScreenshot = true;
-    pKeyWasPressed = pKeyIsPressed;
+    bool pKeyIsPressed =
+        glfwGetKey(window, GLFW_KEY_P) == GLFW_PRESS;
 
-    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
-        glfwSetWindowShouldClose(window, true);
+    if (pKeyIsPressed && !pKeyWasPressed)
+        takeScreenshot = true;
+
+    pKeyWasPressed = pKeyIsPressed;
 
     if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
         camera.ProcessKeyboard(FORWARD, deltaTime);
+
     if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
         camera.ProcessKeyboard(BACKWARD, deltaTime);
+
     if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
         camera.ProcessKeyboard(LEFT, deltaTime);
+
     if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
         camera.ProcessKeyboard(RIGHT, deltaTime);
 }
 
-void mouse_callback(GLFWwindow* window, double xposIn, double yposIn) {
+void mouse_callback(GLFWwindow* window,
+                    double xposIn, double yposIn) {
+
+    if (hudMode) {
+        firstMouse = true;
+        return;
+    }
+
     float xpos = static_cast<float>(xposIn);
     float ypos = static_cast<float>(yposIn);
 
@@ -165,14 +252,21 @@ void mouse_callback(GLFWwindow* window, double xposIn, double yposIn) {
 
     float xoffset = xpos - lastX;
     float yoffset = lastY - ypos;
+
     lastX = xpos;
     lastY = ypos;
 
     camera.ProcessMouseMovement(xoffset, yoffset);
 }
 
-void scroll_callback(GLFWwindow* window, double xoffset, double yoffset) {
-    camera.ProcessMouseScroll(static_cast<float>(yoffset));
+void scroll_callback(GLFWwindow* window,
+                     double xoffset, double yoffset) {
+
+    if (hudMode)
+        return;
+
+    camera.ProcessMouseScroll(
+        static_cast<float>(yoffset));
 }
 
 void saveScreenshot(GLFWwindow* window) {
@@ -193,4 +287,34 @@ void saveScreenshot(GLFWwindow* window) {
         std::cout << "Saved " << name << std::endl;
     else
         std::cout << "Failed to save screenshot" << std::endl;
+}
+
+void key_callback(GLFWwindow* window, int key,
+                  int scancode, int action, int mods) {
+
+    // Toggle between camera and HUD mode
+    if (key == GLFW_KEY_TAB && action == GLFW_PRESS) {
+        hudMode = !hudMode;
+
+        firstMouse = true;
+
+        glfwSetInputMode(window, GLFW_CURSOR,
+            hudMode ? GLFW_CURSOR_NORMAL
+                    : GLFW_CURSOR_DISABLED);
+
+        return;
+    }
+
+    // Give the HUD priority over keyboard input
+    if (hudMode && hud.onKey(key, action, mods))
+        return;
+
+    if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS)
+        glfwSetWindowShouldClose(window, true);
+}
+
+void char_callback(GLFWwindow* window,
+                   unsigned int codepoint) {
+    if (hudMode)
+        hud.onChar(codepoint);
 }
