@@ -12,6 +12,7 @@
 #include "hud.h"
 #include "objects.h"
 #include "perlin.h"
+#include "meshLoader.h"
 
 const int WINDOW_WIDTH = 800;
 const int WINDOW_HEIGHT = 600;
@@ -44,12 +45,11 @@ void char_callback(GLFWwindow* window, unsigned int codepoint);
 
 //TERRAIN PARAMETERS
 int GRID_SIZE=128;
-float OCTAVES = 5;
+int OCTAVES = 5;
 float BASE_FREQUENCY = 0.025;
-int octaves = 5;
 float LACUNARITY = 2;
 float PERSISTENCE = 0.5;
-float AMPLITUDE = 6.0f;
+float AMPLITUDE = 6.5f;
 
 int main() {
     if (!glfwInit()) {
@@ -87,7 +87,7 @@ int main() {
     std::pair<int,int> diff[4] = {{0,0},{0,1},{1,0},{1,1}};
     for(int z=0; z<GRID_SIZE; z++){
         for(int x=0; x<GRID_SIZE; x++){
-            float noise = AMPLITUDE*fbm.evaluate(x,z)+0.75f;
+            float noise = AMPLITUDE*fbm.evaluate(x,z)+1.25f;
             for(const auto& [i,j]:diff){
                 vertices.push_back(glm::vec3(x+i,noise,z+j));
             }
@@ -144,11 +144,31 @@ int main() {
         }
     }
 
-    Mesh plane = Mesh(vertices, indices);
-    Object object = Object(plane,glm::vec3(0.0f),glm::vec3(0.0f),glm::vec3(1.0f));
+    Mesh plane = Mesh(vertices, indices, true);
+    Object Plane = Object(plane,glm::vec3(0.0f),glm::vec3(0.0f),glm::vec3(1.0f));
+
+    //Tree Object
+    std::vector<glm::vec3> treeVertices;
+    std::vector<unsigned int> treeIndices;
+    std::vector<glm::vec3> treeMaterials;
+
+    MeshLoader::loadFBX("tree.fbx",treeVertices, treeIndices, treeMaterials);
+    Mesh tree = Mesh(treeVertices, treeIndices);
+    //Bind the material list to the tree VAO
+    glBindVertexArray(tree.vao);
+    unsigned int mat;
+    glGenBuffers(1, &mat);
+    glBindBuffer(GL_ARRAY_BUFFER, mat);
+    glBufferData(GL_ARRAY_BUFFER, treeMaterials.size()*sizeof(glm::vec3), treeMaterials.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), (void*)0);
+    glEnableVertexAttribArray(2);
+    glBindVertexArray(0);
+    Object Tree = Object(tree, glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(0.005f));//Very the size between 0.003 to 0.005
 
     Shader shader("src/shader.vs", "src/shader.fs", false);
     lastFrame = static_cast<float>(glfwGetTime());
+
+    Shader treeShader("src/tree.vs","src/tree.fs", false);
 
     //Intialize the HUD
     hud.init();
@@ -171,8 +191,14 @@ int main() {
             static_cast<float>(WINDOW_WIDTH) / static_cast<float>(WINDOW_HEIGHT), 0.1f, 10000.0f);
         shader.setMat4("projection", projection);
         shader.setMat4("view", camera.GetViewMatrix());
-        shader.setMat4("model",object.getModel());
-        object.draw();
+        shader.setMat4("model",Plane.getModel());
+        Plane.draw();
+
+        treeShader.use();
+        treeShader.setMat4("projection", projection);
+        treeShader.setMat4("view", camera.GetViewMatrix());
+        treeShader.setMat4("model",Tree.getModel());
+        Tree.draw();
 
         hud.beginFrame(window);
         std::ostringstream fps;

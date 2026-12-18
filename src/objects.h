@@ -44,7 +44,7 @@ class Mesh{
         unsigned int vao, vbo, ibo;
         std::vector<glm::vec3> vertices;//vertices assume {position,normal,position,normal,...} format
         std::vector<unsigned int> indices;
-        Mesh(std::vector<glm::vec3>& vertices, std::vector<unsigned int>& indices){
+        Mesh(std::vector<glm::vec3>& vertices, std::vector<unsigned int>& indices, bool withoutNormal=false){
             this->vertices = vertices;
             this->indices = indices;
             this->ID = newid;
@@ -56,8 +56,12 @@ class Mesh{
             glBufferData(GL_ARRAY_BUFFER, vertices.size()*sizeof(glm::vec3), vertices.data(), GL_STATIC_DRAW);
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
             glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size()*sizeof(unsigned int), indices.data(),GL_STATIC_DRAW);
-            glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(glm::vec3),(void*)0);
+            glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,(2-static_cast<int>(withoutNormal))*sizeof(glm::vec3),(void*)0);
             glEnableVertexAttribArray(0);
+            if(withoutNormal==false){
+                glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,2*sizeof(glm::vec3),(void*)sizeof(glm::vec3));
+                glEnableVertexAttribArray(1);
+            }
             glBindVertexArray(0);
             newid++;
             activeMeshes++;
