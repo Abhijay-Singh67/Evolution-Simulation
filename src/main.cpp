@@ -231,6 +231,7 @@ int main() {
     //Make the Rabbit Skeleton
     SkeletonObject skeleton = SkeletonObject("rabbit.fbx");
     skeleton.extractSkeleton();
+    skeleton.extractAnimations();
     //Now lets send the boneData as a Buffer
     glBindVertexArray(rabbit.vao);
     unsigned int boneVBO;

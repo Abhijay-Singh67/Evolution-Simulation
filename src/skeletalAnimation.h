@@ -3,6 +3,7 @@
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <string>
 #include <assimp/Importer.hpp>
 #include <assimp/scene.h>
@@ -31,6 +32,35 @@ struct SkeletonNode{
 struct Skeleton{
     SkeletonNode root;
     std::unordered_map<std::string,BoneInfo> boneMap; 
+};
+
+struct PositionKey {
+    double time;
+    glm::vec3 position;
+};
+
+struct RotationKey {
+    double time;
+    glm::quat rotation;
+};
+
+struct ScaleKey {
+    double time;
+    glm::vec3 scale;
+};
+
+struct AnimationChannel {
+    std::string nodeName;
+    std::vector<PositionKey> positionKeys;
+    std::vector<RotationKey> rotationKeys;
+    std::vector<ScaleKey> scaleKeys;
+};
+
+struct AnimationClip {
+    std::string name;
+    double duration;
+    double ticksPerSecond;
+    std::unordered_map<std::string,AnimationChannel> channels;
 };
 
 //Convert the Assimp matrices to glm::mat4
@@ -139,6 +169,61 @@ bool getNodeGlobalTransform(const SkeletonNode& node,const std::string& targetNa
     return false;
 }
 
+SkeletonNode* findNode(SkeletonNode& node, const std::string& name) {
+    if (node.name == name){
+        return &node;
+    }
+    for (auto& child : node.children){
+        SkeletonNode* result = findNode(child, name);
+        if (result != nullptr){
+            return result;
+        }
+    }
+    return nullptr;
+}
+
+AnimationChannel loadAnimationChannel(const aiNodeAnim* channel){
+    AnimationChannel result;
+    result.nodeName = channel->mNodeName.C_Str();
+
+    //Extract Position Keys
+    for(unsigned int i=0; i<channel->mNumPositionKeys; i++){
+        const auto& key = channel->mPositionKeys[i];
+        result.positionKeys.push_back({key.mTime, glm::vec3(key.mValue.x, key.mValue.y, key.mValue.z)});
+    }
+
+    //Extract Rotation Keys
+    for(unsigned int i=0; i<channel->mNumRotationKeys; i++){
+        const auto& key = channel->mRotationKeys[i];
+        result.rotationKeys.push_back({key.mTime, glm::quat(key.mValue.w, key.mValue.x, key.mValue.y, key.mValue.z)});
+    }
+
+    //Extract Scale Keys
+    for(unsigned int i=0; i<channel->mNumScalingKeys; i++){
+        const auto& key = channel->mScalingKeys[i];
+        result.scaleKeys.push_back({key.mTime, glm::vec3(key.mValue.x, key.mValue.y, key.mValue.z)});
+    }
+
+    return result;
+}
+
+std::unordered_map<std::string, AnimationClip> loadAnimations(const aiScene* scene){
+    std::unordered_map<std::string, AnimationClip> animMap;
+    for(unsigned int i=0; i<scene->mNumAnimations; i++){
+        aiAnimation* anim = scene->mAnimations[i];
+        AnimationClip animClip;
+        animClip.name = anim->mName.C_Str();
+        animClip.duration = anim->mDuration;
+        animClip.ticksPerSecond = anim->mTicksPerSecond;
+        for(unsigned int j=0; j<anim->mNumChannels; j++){
+            aiNodeAnim* channel = anim->mChannels[j];
+            animClip.channels[channel->mNodeName.C_Str()] = loadAnimationChannel(channel);
+        }
+        animMap[anim->mName.C_Str()] = animClip;
+    }
+    return animMap;
+}
+
 class SkeletonObject{
     private:
         Assimp::Importer importer;
@@ -150,6 +235,7 @@ class SkeletonObject{
         glm::mat4 meshGlobalTransform = glm::mat4(1.0f);
         std::vector<glm::mat4> finalBoneMatrices;
         glm::mat4 inverseMeshTransform;
+        std::unordered_map<std::string, AnimationClip> animations;
         
         SkeletonObject(const std::string& filename){
             //Import the fbx file into Assimp
@@ -177,6 +263,18 @@ class SkeletonObject{
                 finalBoneMatrices[info.id] = inverseMeshTransform * globalTransforms[info.id] * info.offsetMatrix;
             }
         }
-};
 
+        //Update the Bone matrices each frame
+        void updateBoneMatrices(){
+            calculateGLobalTransforms(skeleton.root, glm::mat4(1.0f), globalTransforms);
+
+            for(const auto& [name, info]: skeleton.boneMap){
+                finalBoneMatrices[info.id] = inverseMeshTransform * globalTransforms[info.id] * info.offsetMatrix;
+            }
+        }
+
+        void extractAnimations(){
+            animations = loadAnimations(scene);
+        }
+};
 #endif
