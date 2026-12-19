@@ -12,6 +12,7 @@
 #include<vector>
 #include<iostream>
 #include <algorithm>
+#include <cmath>
 
 struct BoneInfo{
     int id;
@@ -393,6 +394,85 @@ class AnimationObject{
 
         ~AnimationObject(){
             delete skeleton;
+        }
+};
+
+class Animator{
+    private:
+        AnimationObject& object;
+        const AnimationClip* currentClip = nullptr;
+
+        double currentTime = 0.0;
+        float playbackSpeed = 1.0f;
+
+        bool looping = true;
+        bool playing = false;
+
+    public:
+        Animator(AnimationObject& obj): object(obj){}
+
+        bool play(const std::string& name, bool loop = true){
+            auto it = object.animations.find(name);
+
+            if(it == object.animations.end()){
+                return false;
+            }
+
+            currentClip = &it->second;
+
+            currentTime = 0.0;
+            looping = loop;
+            playing = true;
+
+            return true;
+        }
+
+        void update(float deltaTime){
+            if(!playing || currentClip == nullptr){
+                return;
+            }
+
+            double tps = currentClip->ticksPerSecond;
+            if(tps<0.0){
+                tps = 25.0;
+            }
+
+            currentTime += deltaTime * tps * playbackSpeed;
+
+            double duration = currentClip->duration;
+
+            if(duration < 0.0){
+                return ;
+            }
+
+            if(looping){
+                currentTime = std::fmod(currentTime, duration);
+            }else if(currentTime >= duration){
+                currentTime = duration;
+                playing = false;
+            }
+
+            applyAnimation(object.skeleton->skeleton.root, *currentClip, currentTime);
+
+            object.skeleton->updateBoneMatrices();
+        }
+
+        void setSpeed(float speed){
+            playbackSpeed = std::max(0.0f, speed);
+        }
+
+        void pause(){
+            playing = false;
+        }
+
+        void resume(){
+            if(currentClip != nullptr){
+                playing = true;
+            }
+        }
+
+        bool isPlaying() const {
+            return playing;
         }
 };
 #endif

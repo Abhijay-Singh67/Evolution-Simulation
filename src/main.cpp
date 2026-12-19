@@ -227,9 +227,10 @@ int main() {
 
     //Making the rabbit shader
     Shader rabbitShader = Shader("src/rabbit.vs", "src/rabbit.fs", false);
-
     //Make the Rabbit Animation Object
     AnimationObject rabbitAnimation = AnimationObject("rabbit.fbx");
+    //Make the Rabbit Animator Object
+    Animator rabbitAnimator(rabbitAnimation);
     //Now lets send the boneData as a Buffer
     glBindVertexArray(rabbit.vao);
     unsigned int boneVBO;
@@ -242,6 +243,8 @@ int main() {
     // Bone weights
     glVertexAttribPointer(4,4,GL_FLOAT,GL_FALSE,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, weights));
     glEnableVertexAttribArray(4);
+
+    rabbitAnimator.play("Armature.001|Armature.001|Run");
     
     while(!glfwWindowShouldClose(window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
@@ -275,22 +278,7 @@ int main() {
         rabbitShader.setMat4("projection", projection);
         rabbitShader.setMat4("view", camera.GetViewMatrix());
         rabbitShader.setMat4("model", Rabbit.getModel()*rabbitAnimation.skeleton->meshGlobalTransform);
-        const auto& clip = rabbitAnimation.animations.at(
-            "Armature.001|Armature.001|Run"
-        );
-
-        double time = std::fmod(
-            currentFrame * clip.ticksPerSecond,
-            clip.duration
-        );
-
-        applyAnimation(
-            rabbitAnimation.skeleton->skeleton.root,
-            clip,
-            time
-        );
-
-        rabbitAnimation.skeleton->updateBoneMatrices();
+        rabbitAnimator.update(deltaTime);
         glUniformMatrix4fv(glGetUniformLocation(rabbitShader.ID, "boneMatrices[0]"),static_cast<GLsizei>(rabbitAnimation.skeleton->finalBoneMatrices.size()),GL_FALSE,glm::value_ptr(rabbitAnimation.skeleton->finalBoneMatrices[0]));
         Rabbit.draw();
 
