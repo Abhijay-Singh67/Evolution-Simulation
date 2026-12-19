@@ -15,18 +15,15 @@ public:
         const std::string& filepath,
         std::vector<glm::vec3>& vertices,
         std::vector<unsigned int>& indices,
-        std::vector<glm::vec3>& materials,
-        bool animated=false
+        std::vector<unsigned int>& materials
     ) {
         Assimp::Importer importer;
 
         unsigned int flags =
             aiProcess_Triangulate |
             aiProcess_GenSmoothNormals |
-            aiProcess_JoinIdenticalVertices;
-
-        if (!animated)
-            flags |= aiProcess_PreTransformVertices;
+            aiProcess_JoinIdenticalVertices |
+            aiProcess_PreTransformVertices;
 
         const aiScene* scene = importer.ReadFile(filepath, flags);
 
@@ -37,22 +34,6 @@ public:
 
         for (unsigned int m = 0; m < scene->mNumMeshes; ++m) {
             aiMesh* mesh = scene->mMeshes[m];
-
-            //Get the material information
-            aiMaterial* material = scene->mMaterials[mesh->mMaterialIndex];
-            aiString matName;
-            material->Get(AI_MATKEY_NAME, matName);
-            std::string name = matName.C_Str();
-            glm::vec3 color;
-            if (name == "bark") {
-                color = glm::vec3(0.475f, 0.314f, 0.208f);
-            }
-            else if (name == "leaves") {
-                color = glm::vec3(0.482f, 0.678f, 0.239f);
-            }
-            else {
-                color = glm::vec3(1.0f, 1.0f, 1.0f);
-            }
 
             // Each vertex takes 2 glm::vec3 entries (position + normal)
             unsigned int vertexOffset = static_cast<unsigned int>(vertices.size() / 2);
@@ -75,7 +56,7 @@ public:
                     vertices.emplace_back(0.0f, 0.0f, 0.0f);
                 }
 
-                materials.push_back(color);
+                materials.push_back(mesh->mMaterialIndex);
             }
 
             // Fill element buffer indices

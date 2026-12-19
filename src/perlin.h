@@ -65,20 +65,21 @@ class FractalBrownianMotion{
         float BASE_FREQ;
         float PERSISTENCE;
         float LACUNARITY;
-        PerlinNoise2D perlin = PerlinNoise2D();
+        PerlinNoise2D* perlin;
     
-        FractalBrownianMotion(int octaves, float base_frequency, float persistence, float lacunarity){
+        FractalBrownianMotion(int octaves, float base_frequency, float persistence, float lacunarity, int seed = 42){
             this->octaves = octaves;
             this->BASE_FREQ = base_frequency;
             this->PERSISTENCE = persistence;
             this->LACUNARITY = lacunarity;
+            this->perlin = new PerlinNoise2D(seed);
         }
 
         float evaluate(float x, float z){
             float height = 0;
             for(int octave=0; octave<octaves; octave++){
                 float lac = std::powf(LACUNARITY,octave);
-                height+=std::powf(PERSISTENCE,octave)*perlin.evaluate(BASE_FREQ*lac*x,BASE_FREQ*lac*z);
+                height+=std::powf(PERSISTENCE,octave)*perlin->evaluate(BASE_FREQ*lac*x,BASE_FREQ*lac*z);
             }
             float normFactor = (1-std::powf(PERSISTENCE,octaves))/(1-PERSISTENCE);
             return height/normFactor;

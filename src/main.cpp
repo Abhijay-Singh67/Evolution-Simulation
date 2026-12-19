@@ -15,6 +15,7 @@
 #include "perlin.h"
 #include "meshLoader.h"
 #include "poissonDiskSampling.h"
+#include "skeletalAnimation.h"
 
 const int WINDOW_WIDTH = 1280;
 const int WINDOW_HEIGHT = 720;
@@ -52,6 +53,7 @@ float BASE_FREQUENCY = 0.025;
 float LACUNARITY = 2;
 float PERSISTENCE = 0.5;
 float AMPLITUDE = 6.5f;
+int WORLDSEED = 42;
 
 int main() {
     if (!glfwInit()) {
@@ -83,7 +85,7 @@ int main() {
     std::vector<glm::vec3> vertices;
     std::vector<unsigned int> indices;
 
-    FractalBrownianMotion fbm = FractalBrownianMotion(OCTAVES, BASE_FREQUENCY, PERSISTENCE, LACUNARITY);
+    FractalBrownianMotion fbm = FractalBrownianMotion(OCTAVES, BASE_FREQUENCY, PERSISTENCE, LACUNARITY, WORLDSEED);
 
     //Generate the NoiseMap for the plane
     std::vector<float> noiseMap;
@@ -151,17 +153,20 @@ int main() {
     Mesh plane = Mesh(vertices, indices, true);
     Object Plane = Object(plane,glm::vec3(0.0f),glm::vec3(0.0f),glm::vec3(1.0f));
 
+    //Create the Mesh Loader
+    MeshLoader meshlodah = MeshLoader();
+
     //Tree Object
     std::vector<glm::vec3> treeVertices;
     std::vector<unsigned int> treeIndices;
-    std::vector<glm::vec3> treeMaterials;
+    std::vector<unsigned int> treeMaterials;
 
-    MeshLoader::loadFBX("tree.fbx",treeVertices, treeIndices, treeMaterials);
+    meshlodah.loadFBX("tree.fbx",treeVertices, treeIndices, treeMaterials);
     Mesh tree = Mesh(treeVertices, treeIndices);
 
     //Generate the valid positions for the trees
     std::vector<glm::vec2> points;
-    PoissonDiskSampling::generatePoints(points, GRID_SIZE, GRID_SIZE, 20.0f);
+    PoissonDiskSampling::generatePoints(points, GRID_SIZE, GRID_SIZE, 20.0f, 30, WORLDSEED);
     std::vector<int> removeList;
     //Remove the points that fall in water
     points.erase(
@@ -179,8 +184,8 @@ int main() {
     unsigned int mat;
     glGenBuffers(1, &mat);
     glBindBuffer(GL_ARRAY_BUFFER, mat);
-    glBufferData(GL_ARRAY_BUFFER, treeMaterials.size()*sizeof(glm::vec3), treeMaterials.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), (void*)0);
+    glBufferData(GL_ARRAY_BUFFER, treeMaterials.size()*sizeof(unsigned int), treeMaterials.data(), GL_STATIC_DRAW);
+    glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, sizeof(unsigned int), (void*)0);
     glEnableVertexAttribArray(2);
     glBindVertexArray(0);
     //Send in the positions of the trees
@@ -194,6 +199,12 @@ int main() {
     glVertexAttribDivisor(3, 1);
     glBindVertexArray(0);
 
+    //Load the Rabbit
+    std::vector<glm::vec3> rabbitVertices;
+    std::vector<unsigned int> rabbitIndices;
+    std::vector<unsigned int> materials;
+    meshlodah.loadFBX("rabbit.fbx",rabbitVertices, rabbitIndices,materials);
+
     Shader shader("src/shader.vs", "src/shader.fs", false);
     lastFrame = static_cast<float>(glfwGetTime());
 
@@ -202,7 +213,29 @@ int main() {
     //Intialize the HUD
     hud.init();
 
-    while (!glfwWindowShouldClose(window)) {
+    //DEBUG CODE
+    //Import the fbx file into Assimp
+    Assimp::Importer importer;
+    unsigned int flags =
+        aiProcess_Triangulate |
+        aiProcess_GenSmoothNormals |
+        aiProcess_JoinIdenticalVertices;
+    //Get the scene pointer
+    const aiScene* scene = importer.ReadFile("rabbit.fbx", flags);
+    Skeleton skeleton = Skeleton();
+    skeleton.boneMap = loadBoneInfo(scene);
+    skeleton.root = loadSkeletonNode(scene->mRootNode, skeleton.boneMap);
+    std::vector<glm::mat4> globalTransforms(skeleton.boneMap.size(), glm::mat4(1.0f));
+    calculateGLobalTransforms(skeleton.root, glm::mat4(1.0f), globalTransforms);
+    glm::mat4 meshGlobalTransform = glm::mat4(1.0f);
+    getNodeGlobalTransform(skeleton.root, "Plane.001", glm::mat4(1.0f), meshGlobalTransform);
+    std::vector<glm::mat4> finalBoneMatrices(skeleton.boneMap.size(), glm::mat4(1.0f));
+    glm::mat4 inverseMeshTransform = glm::inverse(meshGlobalTransform);
+    for (const auto& [name, info] : skeleton.boneMap) {
+        finalBoneMatrices[info.id] = inverseMeshTransform * globalTransforms[info.id] * info.offsetMatrix;
+    }
+    
+    while(!glfwWindowShouldClose(window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;

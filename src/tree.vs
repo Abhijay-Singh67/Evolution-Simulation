@@ -2,12 +2,12 @@
 
 layout (location = 0) in vec3 aPos;
 layout (location = 1) in vec3 aNormal;
-layout (location = 2) in vec3 aColor;
+layout (location = 2) in uint aMaterial;
 layout (location = 3) in vec2 aInstancePos;
 
 out vec3 normal;
 out vec3 fragPos;
-out vec3 color;
+flat out uint material;
 
 uniform mat4 view;
 uniform mat4 projection;
@@ -22,7 +22,7 @@ float randomRange(vec2 seed, float minVal, float maxVal) {
 }
 
 void main(){
-    color = aColor;
+    material = aMaterial;
     float size = randomRange(vec2(float(gl_InstanceID), 42.0f), 0.003f, 0.005f);
     vec3 pos = aPos*size + vec3(aInstancePos.x,0,aInstancePos.y);
     fragPos = pos.xyz;
