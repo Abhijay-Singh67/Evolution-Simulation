@@ -181,9 +181,9 @@ int main() {
     );
     //Bind the material list to the tree VAO
     glBindVertexArray(tree.vao);
-    unsigned int mat;
-    glGenBuffers(1, &mat);
-    glBindBuffer(GL_ARRAY_BUFFER, mat);
+    unsigned int treeMatBuffer;
+    glGenBuffers(1, &treeMatBuffer);
+    glBindBuffer(GL_ARRAY_BUFFER, treeMatBuffer);
     glBufferData(GL_ARRAY_BUFFER, treeMaterials.size()*sizeof(unsigned int), treeMaterials.data(), GL_STATIC_DRAW);
     glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, sizeof(unsigned int), (void*)0);
     glEnableVertexAttribArray(2);
@@ -199,12 +199,6 @@ int main() {
     glVertexAttribDivisor(3, 1);
     glBindVertexArray(0);
 
-    //Load the Rabbit
-    std::vector<glm::vec3> rabbitVertices;
-    std::vector<unsigned int> rabbitIndices;
-    std::vector<unsigned int> materials;
-    meshlodah.loadFBX("rabbit.fbx",rabbitVertices, rabbitIndices,materials);
-
     Shader shader("src/shader.vs", "src/shader.fs", false);
     lastFrame = static_cast<float>(glfwGetTime());
 
@@ -213,27 +207,42 @@ int main() {
     //Intialize the HUD
     hud.init();
 
-    //DEBUG CODE
-    //Import the fbx file into Assimp
-    Assimp::Importer importer;
-    unsigned int flags =
-        aiProcess_Triangulate |
-        aiProcess_GenSmoothNormals |
-        aiProcess_JoinIdenticalVertices;
-    //Get the scene pointer
-    const aiScene* scene = importer.ReadFile("rabbit.fbx", flags);
-    Skeleton skeleton = Skeleton();
-    skeleton.boneMap = loadBoneInfo(scene);
-    skeleton.root = loadSkeletonNode(scene->mRootNode, skeleton.boneMap);
-    std::vector<glm::mat4> globalTransforms(skeleton.boneMap.size(), glm::mat4(1.0f));
-    calculateGLobalTransforms(skeleton.root, glm::mat4(1.0f), globalTransforms);
-    glm::mat4 meshGlobalTransform = glm::mat4(1.0f);
-    getNodeGlobalTransform(skeleton.root, "Plane.001", glm::mat4(1.0f), meshGlobalTransform);
-    std::vector<glm::mat4> finalBoneMatrices(skeleton.boneMap.size(), glm::mat4(1.0f));
-    glm::mat4 inverseMeshTransform = glm::inverse(meshGlobalTransform);
-    for (const auto& [name, info] : skeleton.boneMap) {
-        finalBoneMatrices[info.id] = inverseMeshTransform * globalTransforms[info.id] * info.offsetMatrix;
-    }
+    //Load the Rabbit
+    std::vector<glm::vec3> rabbitVertices;
+    std::vector<unsigned int> rabbitIndices;
+    std::vector<unsigned int> rabbitMaterials;
+    std::cout<<std::endl;
+    meshlodah.loadFBX("rabbit.fbx",rabbitVertices, rabbitIndices,rabbitMaterials, true);
+    Mesh rabbit = Mesh(rabbitVertices, rabbitIndices);
+    Object Rabbit = Object(rabbit, glm::vec3(28.0f, 0.0f, 28.0f), glm::vec3(0.0f), glm::vec3(0.005f));
+    //Setting up the materials buffer
+    glBindVertexArray(rabbit.vao);
+    unsigned int rabbitMatBuffer;
+    glGenBuffers(1, &rabbitMatBuffer);
+    glBindBuffer(GL_ARRAY_BUFFER, rabbitMatBuffer);
+    glBufferData(GL_ARRAY_BUFFER, rabbitMaterials.size()*sizeof(unsigned int), rabbitMaterials.data(), GL_STATIC_DRAW);
+    glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, sizeof(unsigned int), (void*)0);
+    glEnableVertexAttribArray(2);
+    glBindVertexArray(0);
+
+    //Making the rabbit shader
+    Shader rabbitShader = Shader("src/rabbit.vs", "src/rabbit.fs", false);
+
+    //Make the Rabbit Skeleton
+    SkeletonObject skeleton = SkeletonObject("rabbit.fbx");
+    skeleton.extractSkeleton();
+    //Now lets send the boneData as a Buffer
+    glBindVertexArray(rabbit.vao);
+    unsigned int boneVBO;
+    glGenBuffers(1, &boneVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, boneVBO);
+    glBufferData(GL_ARRAY_BUFFER, skeleton.vertexData.size()*sizeof(VertexBoneData), skeleton.vertexData.data(), GL_STATIC_DRAW);
+    // Bone IDs
+    glVertexAttribIPointer(3,4,GL_INT,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, boneIDs));
+    glEnableVertexAttribArray(3);
+    // Bone weights
+    glVertexAttribPointer(4,4,GL_FLOAT,GL_FALSE,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, weights));
+    glEnableVertexAttribArray(4);
     
     while(!glfwWindowShouldClose(window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
@@ -262,6 +271,13 @@ int main() {
         glBindVertexArray(tree.vao);
         glDrawElementsInstanced(GL_TRIANGLES, tree.indices.size(), GL_UNSIGNED_INT, (void*)0, points.size());
         glBindVertexArray(0);
+
+        rabbitShader.use();
+        rabbitShader.setMat4("projection", projection);
+        rabbitShader.setMat4("view", camera.GetViewMatrix());
+        rabbitShader.setMat4("model", Rabbit.getModel()*skeleton.meshGlobalTransform);
+        glUniformMatrix4fv(glGetUniformLocation(rabbitShader.ID, "boneMatrices[0]"),static_cast<GLsizei>(skeleton.finalBoneMatrices.size()),GL_FALSE,glm::value_ptr(skeleton.finalBoneMatrices[0]));
+        Rabbit.draw();
 
         hud.beginFrame(window);
         std::ostringstream fps;

@@ -15,15 +15,17 @@ public:
         const std::string& filepath,
         std::vector<glm::vec3>& vertices,
         std::vector<unsigned int>& indices,
-        std::vector<unsigned int>& materials
+        std::vector<unsigned int>& materials,
+        bool animated = false
     ) {
         Assimp::Importer importer;
 
         unsigned int flags =
             aiProcess_Triangulate |
             aiProcess_GenSmoothNormals |
-            aiProcess_JoinIdenticalVertices |
-            aiProcess_PreTransformVertices;
+            aiProcess_JoinIdenticalVertices;
+
+        if(!animated) flags |= aiProcess_PreTransformVertices;
 
         const aiScene* scene = importer.ReadFile(filepath, flags);
 

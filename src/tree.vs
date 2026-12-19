@@ -23,7 +23,7 @@ float randomRange(vec2 seed, float minVal, float maxVal) {
 
 void main(){
     material = aMaterial;
-    float size = randomRange(vec2(float(gl_InstanceID), 42.0f), 0.003f, 0.005f);
+    float size = randomRange(vec2(float(gl_InstanceID), 42.0f), 0.006f, 0.009f);
     vec3 pos = aPos*size + vec3(aInstancePos.x,0,aInstancePos.y);
     fragPos = pos.xyz;
     gl_Position = projection * view * vec4(pos, 1.0f);

@@ -43,7 +43,7 @@ glm::mat4 convertToGlmMat(const aiMatrix4x4& mat){
     );
 }
 
-std::unordered_map<std::string,BoneInfo> loadBoneInfo(const aiScene* scene){
+std::unordered_map<std::string,BoneInfo> loadBoneInfo(const aiScene* scene, std::vector<VertexBoneData>& vertexData){
     //Get the rootNode pointer
     const aiNode* mRootNode = scene->mRootNode;
     //Create the Bone Map for now
@@ -66,11 +66,12 @@ std::unordered_map<std::string,BoneInfo> loadBoneInfo(const aiScene* scene){
 
     //Now we extract the weights per vertex
     //We start by counting the total number of vertices
+    vertexData.clear();
     unsigned int totalVertices=0;
     for(int i=0; i<scene->mNumMeshes; i++){
         totalVertices += scene->mMeshes[i]->mNumVertices;
     }
-    std::vector<VertexBoneData> vertexData(totalVertices);
+    vertexData.resize(totalVertices);
 
     //Now fill this vector
     unsigned int vertexOffset = 0; //Prevents overwriting when putting multiple meshes in this vector
@@ -137,5 +138,45 @@ bool getNodeGlobalTransform(const SkeletonNode& node,const std::string& targetNa
 
     return false;
 }
+
+class SkeletonObject{
+    private:
+        Assimp::Importer importer;
+    public:
+        const aiScene* scene;
+        Skeleton skeleton;
+        std::vector<VertexBoneData> vertexData;
+        std::vector<glm::mat4> globalTransforms;
+        glm::mat4 meshGlobalTransform = glm::mat4(1.0f);
+        std::vector<glm::mat4> finalBoneMatrices;
+        glm::mat4 inverseMeshTransform;
+        
+        SkeletonObject(const std::string& filename){
+            //Import the fbx file into Assimp
+            unsigned int flags =
+                aiProcess_Triangulate |
+                aiProcess_GenSmoothNormals |
+                aiProcess_JoinIdenticalVertices;
+            //Get the scene pointer
+            scene = importer.ReadFile(filename, flags);
+        }
+
+        void extractSkeleton(){
+            //Extract the Map and the Skeleton Tree
+            skeleton.boneMap = loadBoneInfo(scene, vertexData);
+            skeleton.root = loadSkeletonNode(scene->mRootNode, skeleton.boneMap);
+            //Extract the Global Transforms
+            globalTransforms.resize(skeleton.boneMap.size());
+            calculateGLobalTransforms(skeleton.root, glm::mat4(1.0f), globalTransforms);
+            getNodeGlobalTransform(skeleton.root, "Plane.001", glm::mat4(1.0f), meshGlobalTransform);
+            //Get the Final Matrices
+            finalBoneMatrices.resize(skeleton.boneMap.size());
+            //Get the Inverse Mesh Transform
+            inverseMeshTransform = glm::inverse(meshGlobalTransform);
+            for (const auto& [name, info] : skeleton.boneMap) {
+                finalBoneMatrices[info.id] = inverseMeshTransform * globalTransforms[info.id] * info.offsetMatrix;
+            }
+        }
+};
 
 #endif
