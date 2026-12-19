@@ -23,9 +23,12 @@ struct VertexBoneData{
     glm::vec4 weights = glm::vec4(0.0f);
 };
 
-struct SkeletonNode{
+struct SkeletonNode {
     std::string name;
+
     glm::mat4 localTransform = glm::mat4(1.0f);
+    glm::mat4 originalLocalTransform = glm::mat4(1.0f);
+
     std::vector<SkeletonNode> children;
     int boneID = -1;
 };
@@ -135,6 +138,7 @@ SkeletonNode loadSkeletonNode(const aiNode* node,const std::unordered_map<std::s
     SkeletonNode skeletonNode = SkeletonNode();
     skeletonNode.name = node->mName.C_Str();
     skeletonNode.localTransform = convertToGlmMat(node->mTransformation);
+    skeletonNode.originalLocalTransform = skeletonNode.localTransform;
     const auto& it = bonemap.find(node->mName.C_Str());
     if(it!=bonemap.end()){
         skeletonNode.boneID = it->second.id;
@@ -350,6 +354,22 @@ class SkeletonObject{
         }
 };
 
+void applyAnimation(SkeletonNode& node, const AnimationClip& clip, double time){
+    //Find the channel for this node
+    auto it = clip.channels.find(node.name);
+    //Apply the transformation for this channel if found
+    if(it != clip.channels.end()){
+        node.localTransform = interpolateTransform(it->second, time);
+    }else{//otherwise switch to original position 
+        node.localTransform = node.originalLocalTransform;
+    }
+
+    for(auto& child: node.children){
+        applyAnimation(child, clip, time);
+    }
+
+}
+
 class AnimationObject{
     private:
         Assimp::Importer importer;
@@ -362,7 +382,8 @@ class AnimationObject{
             unsigned int flags =
                 aiProcess_Triangulate |
                 aiProcess_GenSmoothNormals |
-                aiProcess_JoinIdenticalVertices;
+                aiProcess_JoinIdenticalVertices |
+                aiProcess_LimitBoneWeights;
             //Get the scene pointer
             scene = importer.ReadFile(filename, flags);
             skeleton = new SkeletonObject(scene);

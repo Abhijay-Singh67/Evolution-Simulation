@@ -275,6 +275,22 @@ int main() {
         rabbitShader.setMat4("projection", projection);
         rabbitShader.setMat4("view", camera.GetViewMatrix());
         rabbitShader.setMat4("model", Rabbit.getModel()*rabbitAnimation.skeleton->meshGlobalTransform);
+        const auto& clip = rabbitAnimation.animations.at(
+            "Armature.001|Armature.001|Run"
+        );
+
+        double time = std::fmod(
+            currentFrame * clip.ticksPerSecond,
+            clip.duration
+        );
+
+        applyAnimation(
+            rabbitAnimation.skeleton->skeleton.root,
+            clip,
+            time
+        );
+
+        rabbitAnimation.skeleton->updateBoneMatrices();
         glUniformMatrix4fv(glGetUniformLocation(rabbitShader.ID, "boneMatrices[0]"),static_cast<GLsizei>(rabbitAnimation.skeleton->finalBoneMatrices.size()),GL_FALSE,glm::value_ptr(rabbitAnimation.skeleton->finalBoneMatrices[0]));
         Rabbit.draw();
 
