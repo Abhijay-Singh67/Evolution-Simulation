@@ -228,29 +228,20 @@ int main() {
     //Making the rabbit shader
     Shader rabbitShader = Shader("src/rabbit.vs", "src/rabbit.fs", false);
 
-    //Make the Rabbit Skeleton
-    SkeletonObject skeleton = SkeletonObject("rabbit.fbx");
-    skeleton.extractSkeleton();
-    skeleton.extractAnimations();
+    //Make the Rabbit Animation Object
+    AnimationObject rabbitAnimation = AnimationObject("rabbit.fbx");
     //Now lets send the boneData as a Buffer
     glBindVertexArray(rabbit.vao);
     unsigned int boneVBO;
     glGenBuffers(1, &boneVBO);
     glBindBuffer(GL_ARRAY_BUFFER, boneVBO);
-    glBufferData(GL_ARRAY_BUFFER, skeleton.vertexData.size()*sizeof(VertexBoneData), skeleton.vertexData.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, rabbitAnimation.skeleton->vertexData.size()*sizeof(VertexBoneData), rabbitAnimation.skeleton->vertexData.data(), GL_STATIC_DRAW);
     // Bone IDs
     glVertexAttribIPointer(3,4,GL_INT,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, boneIDs));
     glEnableVertexAttribArray(3);
     // Bone weights
     glVertexAttribPointer(4,4,GL_FLOAT,GL_FALSE,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, weights));
     glEnableVertexAttribArray(4);
-
-    //DEBUG CODE
-    SkeletonNode* ear = findNode(
-    skeleton.skeleton.root,
-    "ear01.L"
-);
-    glm::mat4 originalEarTransform = ear->localTransform;
     
     while(!glfwWindowShouldClose(window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
@@ -283,25 +274,8 @@ int main() {
         rabbitShader.use();
         rabbitShader.setMat4("projection", projection);
         rabbitShader.setMat4("view", camera.GetViewMatrix());
-        rabbitShader.setMat4("model", Rabbit.getModel()*skeleton.meshGlobalTransform);
-        const auto& clip = skeleton.animations.at(
-    "Armature.001|Armature.001|Idle"
-);
-
-const auto& channel = clip.channels.at("ear01.L");
-
-double time = std::fmod(
-    currentFrame * clip.ticksPerSecond,
-    clip.duration
-);
-
-ear->localTransform = interpolateTransform(
-    channel,
-    time
-);
-
-skeleton.updateBoneMatrices();
-        glUniformMatrix4fv(glGetUniformLocation(rabbitShader.ID, "boneMatrices[0]"),static_cast<GLsizei>(skeleton.finalBoneMatrices.size()),GL_FALSE,glm::value_ptr(skeleton.finalBoneMatrices[0]));
+        rabbitShader.setMat4("model", Rabbit.getModel()*rabbitAnimation.skeleton->meshGlobalTransform);
+        glUniformMatrix4fv(glGetUniformLocation(rabbitShader.ID, "boneMatrices[0]"),static_cast<GLsizei>(rabbitAnimation.skeleton->finalBoneMatrices.size()),GL_FALSE,glm::value_ptr(rabbitAnimation.skeleton->finalBoneMatrices[0]));
         Rabbit.draw();
 
         hud.beginFrame(window);

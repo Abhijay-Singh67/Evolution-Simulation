@@ -308,7 +308,10 @@ class SkeletonObject{
         glm::mat4 meshGlobalTransform = glm::mat4(1.0f);
         std::vector<glm::mat4> finalBoneMatrices;
         glm::mat4 inverseMeshTransform;
-        std::unordered_map<std::string, AnimationClip> animations;
+
+        SkeletonObject(const aiScene* scene){
+            this->scene = scene;
+        }
         
         SkeletonObject(const std::string& filename){
             //Import the fbx file into Assimp
@@ -345,9 +348,30 @@ class SkeletonObject{
                 finalBoneMatrices[info.id] = inverseMeshTransform * globalTransforms[info.id] * info.offsetMatrix;
             }
         }
+};
 
-        void extractAnimations(){
+class AnimationObject{
+    private:
+        Assimp::Importer importer;
+    public:
+        std::unordered_map<std::string, AnimationClip> animations;
+        SkeletonObject* skeleton;
+        const aiScene* scene;
+        AnimationObject(const std::string& filename){
+            //Import the fbx file into Assimp
+            unsigned int flags =
+                aiProcess_Triangulate |
+                aiProcess_GenSmoothNormals |
+                aiProcess_JoinIdenticalVertices;
+            //Get the scene pointer
+            scene = importer.ReadFile(filename, flags);
+            skeleton = new SkeletonObject(scene);
+            skeleton->extractSkeleton();
             animations = loadAnimations(scene);
+        }
+
+        ~AnimationObject(){
+            delete skeleton;
         }
 };
 #endif
