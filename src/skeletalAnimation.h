@@ -458,10 +458,65 @@ class AnimationObject{
         }
 };
 
+void evaluateAnimation(const SkeletonNode& node, const AnimationClip& clip, double time, const glm::mat4& parentTransform, const SkeletonObject& skeleton, std::vector<glm::mat4>& finalMatrices){
+    glm::mat4 localTransform = node.originalLocalTransform;
+    
+    auto it = clip.channels.find(node.name);
+    if(it!=clip.channels.end()){
+        localTransform = interpolateTransform(it->second, time);
+    }
+
+    glm::mat4 globalTransform = parentTransform * localTransform;
+
+    if(node.boneID != -1){
+        const auto& info = skeleton.skeleton.boneMap.at(node.name);
+
+        finalMatrices[node.boneID] = skeleton.inverseMeshTransform * globalTransform * info.offsetMatrix;
+    }
+
+    for(const auto& child: node.children){
+        evaluateAnimation(child, clip, time, globalTransform, skeleton, finalMatrices);
+    }
+}
+
+void evaluateBlendedAnimation(const SkeletonNode& node,const AnimationClip& clipA,const AnimationClip& clipB,double timeA,double timeB,float alpha,const glm::mat4& parentTransform,const SkeletonObject& skeleton,std::vector<glm::mat4>& finalMatrices){
+    //Find the channel for this node
+    auto itA = clipA.channels.find(node.name);
+    auto itB = clipB.channels.find(node.name);
+
+    bool hasA = itA != clipA.channels.end();
+    bool hasB = itB != clipB.channels.end();
+
+    //Calculate blended local transformation
+    glm::mat4 localTransform = node.originalLocalTransform;
+
+    if(hasA || hasB){
+        //sample both the poses
+        NodePose poseA = hasA?samplePose(itA->second, timeA):node.originalPose;
+        NodePose poseB = hasB?samplePose(itB->second, timeB):node.originalPose;
+        //Blend both poses
+        localTransform = blendPose(poseA, poseB, alpha).getMatrix();
+    }
+    //Calculate global transformation
+    glm::mat4 globalTransform = parentTransform * localTransform;
+
+    //Calculate final bone matrix
+    if(node.boneID != -1){
+        const auto& info = skeleton.skeleton.boneMap.at(node.name);
+        finalMatrices[node.boneID] = skeleton.inverseMeshTransform * globalTransform * info.offsetMatrix;
+    }
+
+    //Evaluate Children
+    for(const auto& child: node.children){
+        evaluateBlendedAnimation(child, clipA, clipB, timeA, timeB, alpha, globalTransform, skeleton, finalMatrices);
+    }
+
+}
 class Animator{
     private:
         AnimationObject& object;
         const AnimationClip* currentClip = nullptr;
+        std::vector<glm::mat4> finalBoneMatrices;
 
         double currentTime = 0.0;
         float playbackSpeed = 1.0f;
@@ -478,7 +533,9 @@ class Animator{
 
 
     public:
-        Animator(AnimationObject& obj): object(obj){}
+        Animator(AnimationObject& obj): object(obj){
+            finalBoneMatrices = obj.skeleton->finalBoneMatrices;
+        }
 
         double advanceTime(const AnimationClip& clip, double time, float deltaTime, bool loop){
             double tps = clip.ticksPerSecond;
@@ -561,7 +618,7 @@ class Animator{
                 transitionTime += deltaTime;
 
                 float alpha = std::clamp(transitionTime/transitionDuration, 0.0f, 1.0f);
-                applyBlendAnimation(object.skeleton->skeleton.root, *currentClip, *nextClip, currentTime, nextTime, alpha);
+                evaluateBlendedAnimation(object.skeleton->skeleton.root, *currentClip, *nextClip, currentTime, nextTime, alpha, glm::mat4(1.0f), *object.skeleton, finalBoneMatrices);
 
                 //Transition Finished
                 if(alpha >= 1.0f){
@@ -573,10 +630,8 @@ class Animator{
                     transitioning = false;
                 }
             }else{
-                applyAnimation(object.skeleton->skeleton.root, *currentClip, currentTime);
+                evaluateAnimation(object.skeleton->skeleton.root, *currentClip, currentTime, glm::mat4(1.0f), *object.skeleton, finalBoneMatrices);
             }
-
-            object.skeleton->updateBoneMatrices();
 
             if(!transitioning && !looping && currentTime>=currentClip->duration){
                 playing = false;
@@ -599,6 +654,10 @@ class Animator{
 
         bool isPlaying() const {
             return playing;
+        }
+
+        const std::vector<glm::mat4>& getBoneMatrices() const {
+            return finalBoneMatrices;
         }
 };
 #endif

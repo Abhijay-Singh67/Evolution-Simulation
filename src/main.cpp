@@ -16,6 +16,7 @@
 #include "meshLoader.h"
 #include "poissonDiskSampling.h"
 #include "skeletalAnimation.h"
+#include <omp.h>
 
 const int WINDOW_WIDTH = 1280;
 const int WINDOW_HEIGHT = 720;
@@ -224,13 +225,12 @@ int main() {
     glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, sizeof(unsigned int), (void*)0);
     glEnableVertexAttribArray(2);
     glBindVertexArray(0);
-
     //Making the rabbit shader
     Shader rabbitShader = Shader("src/rabbit.vs", "src/rabbit.fs", false);
     //Make the Rabbit Animation Object
     AnimationObject rabbitAnimation = AnimationObject("rabbit.fbx");
-    //Make the Rabbit Animator Object
-    Animator rabbitAnimator(rabbitAnimation);
+    //Make the Rabbit Animator Objects
+    std::vector<Animator> rabbitAnimators;
     //Now lets send the boneData as a Buffer
     glBindVertexArray(rabbit.vao);
     unsigned int boneVBO;
@@ -244,10 +244,38 @@ int main() {
     glVertexAttribPointer(4,4,GL_FLOAT,GL_FALSE,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, weights));
     glEnableVertexAttribArray(4);
 
-    //DEBUG CODE
-    rabbitAnimator.play(
-        "Armature.001|Armature.001|Idle"
-    );
+    //Make multiple Rabbits
+    const int RABBIT_COUNT = 100;
+    const int BONE_COUNT = rabbitAnimation.skeleton->skeleton.boneMap.size();
+    std::vector<glm::mat4> allBoneMatrices(RABBIT_COUNT * BONE_COUNT, glm::mat4(1.0f));
+    unsigned int boneSSBO;
+    glGenBuffers(1, &boneSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, boneSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, allBoneMatrices.size()*sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, boneSSBO);
+    //setup the animators
+    rabbitAnimators.reserve(RABBIT_COUNT);
+
+    for(unsigned int i=0; i<RABBIT_COUNT; i++){
+        rabbitAnimators.emplace_back(rabbitAnimation);
+        if (i % 3 == 0) {
+            rabbitAnimators.back().play(
+                "Armature.001|Armature.001|Idle"
+            );
+        }
+        else if (i % 3 == 1) {
+            rabbitAnimators.back().play(
+                "Armature.001|Armature.001|Run"
+            );
+        }
+        else {
+            rabbitAnimators.back().play(
+                "Armature.001|Armature.001|Die",
+                false
+            );
+        }
+        rabbitAnimators.back().setSpeed(0.5f+0.01f*i);
+    }
     
     while(!glfwWindowShouldClose(window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
@@ -281,31 +309,29 @@ int main() {
         rabbitShader.setMat4("projection", projection);
         rabbitShader.setMat4("view", camera.GetViewMatrix());
         rabbitShader.setMat4("model", Rabbit.getModel()*rabbitAnimation.skeleton->meshGlobalTransform);
-        if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS) {
-    rabbitAnimator.crossFade(
-        "Armature.001|Armature.001|Idle",
-        0.25f
-    );
-}
+        rabbitShader.setInt("bonesPerInstance", BONE_COUNT);
 
-if (glfwGetKey(window, GLFW_KEY_2) == GLFW_PRESS) {
-    rabbitAnimator.crossFade(
-        "Armature.001|Armature.001|Run",
-        0.25f
-    );
-}
+        #pragma omp parallel for
+        for (int i = 0; i < RABBIT_COUNT; i++) {
 
-if (glfwGetKey(window, GLFW_KEY_3) == GLFW_PRESS) {
-    rabbitAnimator.crossFade(
-        "Armature.001|Armature.001|Die",
-        0.25f,
-        false
-    );
-}
+            rabbitAnimators[i].update(deltaTime);
 
-rabbitAnimator.update(deltaTime);
-        glUniformMatrix4fv(glGetUniformLocation(rabbitShader.ID, "boneMatrices[0]"),static_cast<GLsizei>(rabbitAnimation.skeleton->finalBoneMatrices.size()),GL_FALSE,glm::value_ptr(rabbitAnimation.skeleton->finalBoneMatrices[0]));
-        Rabbit.draw();
+            const auto& matrices =
+                rabbitAnimators[i].getBoneMatrices();
+
+            std::copy(
+                matrices.begin(),
+                matrices.end(),
+                allBoneMatrices.begin() + i * BONE_COUNT
+            );
+        }
+        
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, boneSSBO);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, allBoneMatrices.size()*sizeof(glm::mat4), allBoneMatrices.data());
+        
+        glBindVertexArray(rabbit.vao);
+        glDrawElementsInstanced(GL_TRIANGLES, rabbit.indices.size(), GL_UNSIGNED_INT, nullptr, RABBIT_COUNT);
+        glBindVertexArray(0);
 
         hud.beginFrame(window);
         std::ostringstream fps;

@@ -16,7 +16,8 @@
                 "-lglfw3",
                 "-lgdi32",
                 "-lopengl32",
-                "-lassimp"
+                "-lassimp",
+                "-fopenmp"
             ],
             "options": {
                 "cwd": "${workspaceFolder}"
