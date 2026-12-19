@@ -244,7 +244,10 @@ int main() {
     glVertexAttribPointer(4,4,GL_FLOAT,GL_FALSE,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, weights));
     glEnableVertexAttribArray(4);
 
-    rabbitAnimator.play("Armature.001|Armature.001|Run");
+    //DEBUG CODE
+    rabbitAnimator.play(
+        "Armature.001|Armature.001|Idle"
+    );
     
     while(!glfwWindowShouldClose(window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
@@ -278,7 +281,29 @@ int main() {
         rabbitShader.setMat4("projection", projection);
         rabbitShader.setMat4("view", camera.GetViewMatrix());
         rabbitShader.setMat4("model", Rabbit.getModel()*rabbitAnimation.skeleton->meshGlobalTransform);
-        rabbitAnimator.update(deltaTime);
+        if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS) {
+    rabbitAnimator.crossFade(
+        "Armature.001|Armature.001|Idle",
+        0.25f
+    );
+}
+
+if (glfwGetKey(window, GLFW_KEY_2) == GLFW_PRESS) {
+    rabbitAnimator.crossFade(
+        "Armature.001|Armature.001|Run",
+        0.25f
+    );
+}
+
+if (glfwGetKey(window, GLFW_KEY_3) == GLFW_PRESS) {
+    rabbitAnimator.crossFade(
+        "Armature.001|Armature.001|Die",
+        0.25f,
+        false
+    );
+}
+
+rabbitAnimator.update(deltaTime);
         glUniformMatrix4fv(glGetUniformLocation(rabbitShader.ID, "boneMatrices[0]"),static_cast<GLsizei>(rabbitAnimation.skeleton->finalBoneMatrices.size()),GL_FALSE,glm::value_ptr(rabbitAnimation.skeleton->finalBoneMatrices[0]));
         Rabbit.draw();
 

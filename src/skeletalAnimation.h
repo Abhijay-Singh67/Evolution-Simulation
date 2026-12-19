@@ -24,6 +24,15 @@ struct VertexBoneData{
     glm::vec4 weights = glm::vec4(0.0f);
 };
 
+struct NodePose {
+    glm::vec3 position = glm::vec3(0.0f);
+    glm::quat rotation = glm::quat(1, 0, 0, 0);
+    glm::vec3 scale = glm::vec3(1.0f);
+
+    glm::mat4 getMatrix() const {
+        return glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation) * glm::scale(glm::mat4(1.0f), scale);
+    }
+};
 struct SkeletonNode {
     std::string name;
 
@@ -32,6 +41,7 @@ struct SkeletonNode {
 
     std::vector<SkeletonNode> children;
     int boneID = -1;
+    NodePose originalPose;
 };
 
 struct Skeleton{
@@ -140,6 +150,13 @@ SkeletonNode loadSkeletonNode(const aiNode* node,const std::unordered_map<std::s
     skeletonNode.name = node->mName.C_Str();
     skeletonNode.localTransform = convertToGlmMat(node->mTransformation);
     skeletonNode.originalLocalTransform = skeletonNode.localTransform;
+    aiVector3D scale, position;
+    aiQuaternion rotation;
+
+    node->mTransformation.Decompose(scale, rotation, position);
+    skeletonNode.originalPose.position = glm::vec3(position.x, position.y, position.z);
+    skeletonNode.originalPose.rotation = glm::quat(rotation.w, rotation.x, rotation.y, rotation.z);
+    skeletonNode.originalPose.scale = glm::vec3(scale.x, scale.y, scale.z);
     const auto& it = bonemap.find(node->mName.C_Str());
     if(it!=bonemap.end()){
         skeletonNode.boneID = it->second.id;
@@ -302,6 +319,25 @@ glm::mat4 interpolateTransform(const AnimationChannel& channel, double time){
     return T * R * S;
 }
 
+NodePose samplePose(const AnimationChannel& channel, double time){
+    NodePose pose;
+    pose.position = interpolatePosition(channel, time);
+    pose.rotation = interpolateRotation(channel, time);
+    pose.scale = interpolateScale(channel, time);
+
+    return pose;
+}
+
+NodePose blendPose(const NodePose& a, const NodePose& b, float alpha){
+    NodePose result;
+
+    result.position = glm::mix(a.position, b.position, alpha);
+    result.rotation = glm::normalize(glm::slerp(a.rotation, b.rotation, alpha));
+    result.scale = glm::mix(a.scale, b.scale, alpha);
+
+    return result;
+}
+
 class SkeletonObject{
     private:
         Assimp::Importer importer;
@@ -371,6 +407,31 @@ void applyAnimation(SkeletonNode& node, const AnimationClip& clip, double time){
 
 }
 
+void applyBlendAnimation(SkeletonNode& node, const AnimationClip& clipA, const AnimationClip& clipB, double timeA, double timeB, float alpha){
+    //Find the channel for this node
+    auto itA = clipA.channels.find(node.name);
+    auto itB = clipB.channels.find(node.name);
+
+    bool hasA = itA != clipA.channels.end();
+    bool hasB = itB != clipB.channels.end();
+    if(!hasA && !hasB){
+        node.localTransform = node.originalLocalTransform;
+    }else{
+        //sample both the poses
+        NodePose poseA = hasA?samplePose(itA->second, timeA):node.originalPose;
+        NodePose poseB = hasB?samplePose(itB->second, timeB):node.originalPose;
+        //Blend both poses
+        NodePose result = blendPose(poseA, poseB, alpha);
+
+        node.localTransform = result.getMatrix();
+    }
+
+    for(auto& child: node.children){
+        applyBlendAnimation(child, clipA, clipB, timeA, timeB, alpha);
+    }
+
+}
+
 class AnimationObject{
     private:
         Assimp::Importer importer;
@@ -408,8 +469,67 @@ class Animator{
         bool looping = true;
         bool playing = false;
 
+        const AnimationClip* nextClip = nullptr;
+        double nextTime = 0.0;
+        float transitionTime = 0.0f;
+        float transitionDuration = 0.0f;
+        bool transitioning = false;
+        bool nextLooping = true;
+
+
     public:
         Animator(AnimationObject& obj): object(obj){}
+
+        double advanceTime(const AnimationClip& clip, double time, float deltaTime, bool loop){
+            double tps = clip.ticksPerSecond;
+
+            if(tps <= 0.0){
+                tps = 25.0;
+            }
+
+            if(clip.duration <= 0.0){
+                return 0.0;
+            }
+
+            time += deltaTime * tps * playbackSpeed;
+
+            if(loop){
+                return std::fmod(time, clip.duration);
+            }
+
+            return std::min(time, clip.duration);
+        }
+
+        bool crossFade(const std::string& name, float duration = 0.25f, bool loop=true){
+            auto it = object.animations.find(name);
+            if(it==object.animations.end()){
+                return false;
+            }
+
+            if(transitioning){
+                return false;
+            }
+
+            if(currentClip == nullptr || duration <= 0.0f){
+                return play(name, loop);
+            }
+
+            if(currentClip == &it->second){
+                return true;
+            }
+
+            nextClip = &it->second;
+            nextTime = 0.0;
+
+            transitionTime = 0.0f;
+            transitionDuration = duration;
+
+            nextLooping = loop;
+            transitioning = true;
+            playing = true;
+
+            return true;
+        }
 
         bool play(const std::string& name, bool loop = true){
             auto it = object.animations.find(name);
@@ -423,6 +543,8 @@ class Animator{
             currentTime = 0.0;
             looping = loop;
             playing = true;
+            transitioning = false;
+            nextClip = nullptr;
 
             return true;
         }
@@ -432,29 +554,33 @@ class Animator{
                 return;
             }
 
-            double tps = currentClip->ticksPerSecond;
-            if(tps<0.0){
-                tps = 25.0;
+            currentTime = advanceTime(*currentClip, currentTime, deltaTime, looping);
+
+            if(transitioning){
+                nextTime = advanceTime(*nextClip, nextTime, deltaTime, nextLooping);
+                transitionTime += deltaTime;
+
+                float alpha = std::clamp(transitionTime/transitionDuration, 0.0f, 1.0f);
+                applyBlendAnimation(object.skeleton->skeleton.root, *currentClip, *nextClip, currentTime, nextTime, alpha);
+
+                //Transition Finished
+                if(alpha >= 1.0f){
+                    currentClip = nextClip;
+                    currentTime = nextTime;
+                    looping = nextLooping;
+
+                    nextClip = nullptr;
+                    transitioning = false;
+                }
+            }else{
+                applyAnimation(object.skeleton->skeleton.root, *currentClip, currentTime);
             }
-
-            currentTime += deltaTime * tps * playbackSpeed;
-
-            double duration = currentClip->duration;
-
-            if(duration < 0.0){
-                return ;
-            }
-
-            if(looping){
-                currentTime = std::fmod(currentTime, duration);
-            }else if(currentTime >= duration){
-                currentTime = duration;
-                playing = false;
-            }
-
-            applyAnimation(object.skeleton->skeleton.root, *currentClip, currentTime);
 
             object.skeleton->updateBoneMatrices();
+
+            if(!transitioning && !looping && currentTime>=currentClip->duration){
+                playing = false;
+            }
         }
 
         void setSpeed(float speed){
