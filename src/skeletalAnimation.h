@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include<vector>
 #include<iostream>
+#include <algorithm>
 
 struct BoneInfo{
     int id;
@@ -222,6 +223,78 @@ std::unordered_map<std::string, AnimationClip> loadAnimations(const aiScene* sce
         animMap[anim->mName.C_Str()] = animClip;
     }
     return animMap;
+}
+
+template<typename T>
+size_t findKeyIndex(const std::vector<T>& keys, double time){
+    size_t l = 0;
+    size_t r = keys.size() - 1;
+    while (l+1<r){
+        size_t mid = l + (r-l)/2;
+        if (keys[mid].time <= time) {
+            l = mid;
+        } else {
+            r = mid;
+        }
+    }
+    return l;
+}
+
+inline float getInterpolationFactor(double time, double startTime, double endTime){
+    double duration = endTime - startTime;
+    if(duration <= 0.0f){
+        return 0.0f;
+    }
+
+    return std::clamp(static_cast<float>((time-startTime)/duration), 0.0f, 1.0f);
+}
+
+glm::vec3 interpolatePosition(const AnimationChannel& channel, double time){
+    const auto& keys = channel.positionKeys;
+    if(keys.empty()) return glm::vec3(0.0f);
+    if(keys.size()==1) return keys[0].position;
+
+    size_t i = findKeyIndex(keys, time);
+
+    float alpha = getInterpolationFactor(time, keys[i].time, keys[i+1].time);
+
+    return glm::mix(keys[i].position, keys[i+1].position, alpha);
+}
+
+glm::quat interpolateRotation(const AnimationChannel& channel, double time){
+    const auto& keys = channel.rotationKeys;
+    if(keys.empty()) return glm::quat(1,0,0,0);
+    if(keys.size()==1) return glm::normalize(keys[0].rotation);
+
+    size_t i = findKeyIndex(keys, time);
+    
+    float alpha = getInterpolationFactor(time, keys[i].time, keys[i+1].time);
+
+    return glm::normalize(glm::slerp(keys[i].rotation, keys[i+1].rotation, alpha));
+}
+
+glm::vec3 interpolateScale(const AnimationChannel& channel, double time){
+    const auto& keys = channel.scaleKeys;
+    if(keys.empty()) return glm::vec3(1.0f);
+    if(keys.size()==1) return keys[0].scale;
+
+    size_t i = findKeyIndex(keys, time);
+    
+    float alpha = getInterpolationFactor(time, keys[i].time, keys[i+1].time);
+
+    return glm::mix(keys[i].scale, keys[i+1].scale, alpha);
+}
+
+glm::mat4 interpolateTransform(const AnimationChannel& channel, double time){
+    glm::vec3 position = interpolatePosition(channel, time);
+    glm::quat rotation = interpolateRotation(channel, time);
+    glm::vec3 scale = interpolateScale(channel, time);
+    
+    glm::mat4 T = glm::translate(glm::mat4(1.0f), position);
+    glm::mat4 R = glm::mat4_cast(rotation);
+    glm::mat4 S = glm::scale(glm::mat4(1.0f), scale);
+
+    return T * R * S;
 }
 
 class SkeletonObject{

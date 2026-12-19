@@ -244,6 +244,13 @@ int main() {
     // Bone weights
     glVertexAttribPointer(4,4,GL_FLOAT,GL_FALSE,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, weights));
     glEnableVertexAttribArray(4);
+
+    //DEBUG CODE
+    SkeletonNode* ear = findNode(
+    skeleton.skeleton.root,
+    "ear01.L"
+);
+    glm::mat4 originalEarTransform = ear->localTransform;
     
     while(!glfwWindowShouldClose(window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
@@ -277,6 +284,23 @@ int main() {
         rabbitShader.setMat4("projection", projection);
         rabbitShader.setMat4("view", camera.GetViewMatrix());
         rabbitShader.setMat4("model", Rabbit.getModel()*skeleton.meshGlobalTransform);
+        const auto& clip = skeleton.animations.at(
+    "Armature.001|Armature.001|Idle"
+);
+
+const auto& channel = clip.channels.at("ear01.L");
+
+double time = std::fmod(
+    currentFrame * clip.ticksPerSecond,
+    clip.duration
+);
+
+ear->localTransform = interpolateTransform(
+    channel,
+    time
+);
+
+skeleton.updateBoneMatrices();
         glUniformMatrix4fv(glGetUniformLocation(rabbitShader.ID, "boneMatrices[0]"),static_cast<GLsizei>(skeleton.finalBoneMatrices.size()),GL_FALSE,glm::value_ptr(skeleton.finalBoneMatrices[0]));
         Rabbit.draw();
 
