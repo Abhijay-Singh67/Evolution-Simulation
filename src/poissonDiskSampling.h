@@ -17,6 +17,7 @@ glm::vec2 pointOnAnnulus(glm::vec2 point, float radius, std::mt19937& gen){
 class PoissonDiskSampling{
     public:
         static void generatePoints(std::vector<glm::vec2>& points, float width, float height, float radius, int k = 30, unsigned int seed = 42){
+            points.clear();
             //Setup random number distribution
             std::mt19937 gen(seed);
             std::uniform_real_distribution<float> dist(0.0f, 1.0f);

@@ -168,7 +168,6 @@ int main() {
     //Generate the valid positions for the trees
     std::vector<glm::vec2> points;
     PoissonDiskSampling::generatePoints(points, GRID_SIZE, GRID_SIZE, 20.0f, 30, WORLDSEED);
-    std::vector<int> removeList;
     //Remove the points that fall in water
     points.erase(
         std::remove_if(points.begin(), points.end(),
@@ -276,6 +275,36 @@ int main() {
         }
         rabbitAnimators.back().setSpeed(0.5f+0.01f*i);
     }
+    //Add different model matrices for all rabbits
+    std::vector<glm::mat4> allModelMatrices(RABBIT_COUNT, glm::mat4(0.0f));
+    //Generate different positions for the rabbits
+    std::vector<glm::vec2> rabbitPoints;
+    PoissonDiskSampling::generatePoints(rabbitPoints, GRID_SIZE, GRID_SIZE, 3.0f, 30, 512);
+    //Remove the points that fall in water
+    rabbitPoints.erase(
+        std::remove_if(rabbitPoints.begin(), rabbitPoints.end(),
+            [&](const glm::vec2& p) {
+                int x = std::floor(p.x);
+                int z = std::floor(p.y);
+
+                return noiseMap[GRID_SIZE * z + x] < 0.0f;
+            }),
+        rabbitPoints.end()
+    );
+    
+    for(unsigned int i=0; i<RABBIT_COUNT; i++){
+        if(i<rabbitPoints.size()){
+            glm::vec3 p = glm::vec3(rabbitPoints[i].x, 0, rabbitPoints[i].y);
+            glm::mat4 T = glm::translate(glm::mat4(1.0f), p);
+            glm::mat4 S = glm::scale(glm::mat4(1.0f), glm::vec3(0.003f));
+            allModelMatrices[i] = T * S * rabbitAnimation.skeleton->meshGlobalTransform;
+        }
+    }
+    unsigned int modelSSBO;
+    glGenBuffers(1, &modelSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, modelSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, allModelMatrices.size()*sizeof(glm::mat4), allModelMatrices.data(), GL_DYNAMIC_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, modelSSBO);
     
     while(!glfwWindowShouldClose(window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
@@ -308,7 +337,6 @@ int main() {
         rabbitShader.use();
         rabbitShader.setMat4("projection", projection);
         rabbitShader.setMat4("view", camera.GetViewMatrix());
-        rabbitShader.setMat4("model", Rabbit.getModel()*rabbitAnimation.skeleton->meshGlobalTransform);
         rabbitShader.setInt("bonesPerInstance", BONE_COUNT);
 
         #pragma omp parallel for

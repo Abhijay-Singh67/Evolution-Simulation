@@ -6,11 +6,13 @@ layout (location = 2) in uint aMaterial;
 layout(location = 3) in ivec4 aBoneIDs;
 layout(location = 4) in vec4 aWeights;
 
-uniform mat4 model;
 uniform mat4 view;
 uniform mat4 projection;
 layout(std430, binding = 0) readonly buffer BoneBuffer {
     mat4 boneMatrices[];
+};
+layout(std430, binding = 1) readonly buffer ModelBuffer{
+    mat4 modelMatrices[];
 };
 
 uniform int bonesPerInstance;
@@ -24,7 +26,7 @@ void main(){
 
     for(int i=0; i<4; i++){
         int id = aBoneIDs[i];
-        if(id<0 || id>=20){
+        if(id<0 || id>=bonesPerInstance){
             continue;
         }
         float weight = aWeights[i];
@@ -40,14 +42,7 @@ void main(){
         skinnedPos = vec4(aPos, 1.0f);
     }
 
-    vec3 instanceOffset = vec3(
-        float(gl_InstanceID % 10) * 3.0,
-        0.0,
-        float(gl_InstanceID / 10) * 3.0
-    );
-
-    vec4 worldPos = model * skinnedPos;
-    worldPos.xyz += instanceOffset;
+    vec4 worldPos = modelMatrices[gl_InstanceID] * skinnedPos;
     material = aMaterial;
     gl_Position = projection * view * worldPos;
 }
