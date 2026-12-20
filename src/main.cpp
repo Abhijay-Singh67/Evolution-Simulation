@@ -359,7 +359,7 @@ int main() {
         //Update the states for all rabbits
         #pragma omp parallel for
         for(unsigned int i=0; i<RABBIT_COUNT; i++){
-            maleRabbits[i].update(deltaTime);
+            maleRabbits[i].update(deltaTime, noiseMap);
         }
 
         hud.beginFrame(window);

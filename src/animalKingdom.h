@@ -7,6 +7,8 @@
 #include "objects.h"
 #include<random>
 
+extern int GRID_SIZE;
+
 inline thread_local std::mt19937 gen(std::random_device{}());
 float randomFloat(float min, float max){
     std::uniform_real_distribution<float> dist(min, max);
@@ -53,6 +55,17 @@ void decomposeTRS(const glm::mat4& m, glm::vec3& translation, glm::quat& rotatio
     rotation = glm::quat_cast(rotMat);
 }
 
+bool validPosition(glm::vec3 pos, const std::vector<float>& noiseMap){
+    //Dont go out of Bounds
+    if(pos.x <0 || pos.x>GRID_SIZE || pos.z<0 || pos.z>GRID_SIZE){
+        return false;
+    }
+    int x = std::floor(pos.x), z = std::floor(pos.z);
+    //Dont go into the water
+    if(noiseMap[GRID_SIZE*z+x]<0.0f) return false;
+    return true;
+}
+
 struct MaleRabbit{
     Mesh* mesh;
     Animator* animator;
@@ -88,7 +101,7 @@ struct MaleRabbit{
         decomposeTRS(*modelMatrix, transform.position, transform.orientation, transform.scale);
     }
 
-    void update(float deltaTime){
+    void update(float deltaTime,const std::vector<float>& noiseMap){
         this->hunger += randomFloat(0.05, 0.1)*deltaTime;
         this->thirst += randomFloat(0.05, 0.1)*deltaTime;
         this->reproductive_urge += randomFloat(0.05, 0.08)*deltaTime;
@@ -101,11 +114,13 @@ struct MaleRabbit{
             //Kinda Tough to do ngl :(
         }else{
             //Just Wander around or do nothing
-            stateTimer -= deltaTime;
+            stateTimer -= deltaTime;//Update the timer
             if(stateTimer<0.0f){
+                //Switch states
                 STATE = randomFloat(0,1)>0.5f?0:1;
-                stateTimer = STATE==0?0.75:1.5;
+                stateTimer = STATE==0?0.75:1.5;//Stay in idle for 0.75s and run for 1.75s
                 if(STATE==1){
+                    //Choose a random direction to move in
                     moveDir = randomVector();
                     moveDir.y=0;
                     float d = glm::length(moveDir);
@@ -120,14 +135,21 @@ struct MaleRabbit{
                 }
             }
             if(STATE==1){
-                move(moveDir, deltaTime);
+                if(!move(moveDir, deltaTime, noiseMap)){
+                    //If unable to move switch to being idle
+                    STATE = 0;
+                    animator->crossFade("Armature.001|Armature.001|Idle");
+                    stateTimer = 0.3;
+                }
             }
         }
     }
 
-    void move(glm::vec3 direction, float deltaTime){
+    bool move(glm::vec3 direction, float deltaTime,const std::vector<float>& noiseMap){
         direction.y = 0.0f;
-        transform.position += direction*speed*deltaTime;
+        glm::vec3 newPos = transform.position + direction*speed*deltaTime;
+        if(!validPosition(newPos, noiseMap)) return false;
+        transform.position = newPos;
         glm::vec3 up(0.0f, 1.0f, 0.0f);
 
         glm::quat targetRot = glm::quatLookAt(-direction, up);
@@ -140,6 +162,7 @@ struct MaleRabbit{
         );
         // Rebuild the model matrix so the renderer picks up the new TRS
         *modelMatrix = glm::translate(glm::mat4(1.0f), transform.position) * glm::mat4_cast(transform.orientation) * glm::scale(glm::mat4(1.0f), transform.scale);
+        return true;
     }
 };
 
