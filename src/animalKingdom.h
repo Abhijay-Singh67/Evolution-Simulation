@@ -24,7 +24,7 @@ glm::vec3 randomVector(){
     float x = randomFloat(-1,1);
     float y = randomFloat(-1,1);
     float z = randomFloat(-1,1);
-    return glm::normalize(glm::vec3(x,y,z));
+    return ((x*x+y*y+z*z) < 1e-6f)?glm::vec3(0,0,-1):glm::normalize(glm::vec3(x,y,z));
 }
 
 void decomposeTRS(const glm::mat4& m, glm::vec3& translation, glm::quat& rotation, glm::vec3& scale) {
@@ -56,8 +56,11 @@ void decomposeTRS(const glm::mat4& m, glm::vec3& translation, glm::quat& rotatio
 }
 
 bool validPosition(glm::vec3 pos, const std::vector<float>& noiseMap){
+    if (!std::isfinite(pos.x) || !std::isfinite(pos.z)) {
+        return false;
+    }
     //Dont go out of Bounds
-    if(pos.x <0 || pos.x>GRID_SIZE || pos.z<0 || pos.z>GRID_SIZE){
+    if(pos.x <0 || pos.x>=GRID_SIZE || pos.z<0 || pos.z>=GRID_SIZE){
         return false;
     }
     int x = std::floor(pos.x), z = std::floor(pos.z);
@@ -88,6 +91,7 @@ struct MaleRabbit{
     int STATE = 0; // 0-> IDLE, 1->MOVING, 2->DEAD
     float stateTimer = 0.0f;
     glm::vec3 moveDir = glm::vec3(0,0,-1);
+    int locID;
 
     MaleRabbit(Mesh* mesh, Animator* animator, glm::mat4* model): mesh(mesh), animator(animator), modelMatrix(model){
         //Initialize the state randomly

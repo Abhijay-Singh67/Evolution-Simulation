@@ -18,7 +18,7 @@ class Shader{
         unsigned int ID; //the program ID
 
         //constrcutor reads and builds the shader
-        Shader(const char* vertexPath, const char* fragmentPath, bool debug) {
+        Shader(const char* vertexPath, const char* fragmentPath, bool debug = false) {
             // 1. retrieve and preprocess the vertex/fragment source code
             std::string vertexCode   = preprocess(vertexPath);
             std::string fragmentCode = preprocess(fragmentPath);

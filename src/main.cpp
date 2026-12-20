@@ -18,6 +18,7 @@
 #include "skeletalAnimation.h"
 #include <omp.h>
 #include "animalKingdom.h"
+#include "randomPool.h"
 
 const int WINDOW_WIDTH = 1280;
 const int WINDOW_HEIGHT = 720;
@@ -201,8 +202,6 @@ int main() {
     glBindVertexArray(0);
 
     Shader shader("src/shader.vs", "src/shader.fs", false);
-    lastFrame = static_cast<float>(glfwGetTime());
-
     Shader treeShader("src/tree.vs","src/tree.fs", false);
 
     //Intialize the HUD
@@ -268,10 +267,15 @@ int main() {
     );
     //For safety we clamp the number of rabbits by the number of found points
     RABBIT_COUNT = std::min(RABBIT_COUNT, (int)rabbitPoints.size());
-    int randomStartIndex = randomInt(0,rabbitPoints.size()-RABBIT_COUNT);
+    //Make the random position pool for the rabbits
+    RandomIdPool rabbitPool = RandomIdPool(rabbitPoints.size());
+    std::vector<int> locIDs;
+    locIDs.reserve(RABBIT_COUNT);
     //Put all the initial model matrices in the vector
     for(unsigned int i=0; i<RABBIT_COUNT; i++){
-        glm::vec3 p = glm::vec3(rabbitPoints[i+randomStartIndex].x, 0, rabbitPoints[i+randomStartIndex].y);
+        int locID = rabbitPool.acquire(gen);
+        locIDs.push_back(locID);
+        glm::vec3 p = glm::vec3(rabbitPoints[locID].x, 0, rabbitPoints[locID].y);
         glm::mat4 T = glm::translate(glm::mat4(1.0f), p);
         glm::mat4 S = glm::scale(glm::mat4(1.0f), glm::vec3(0.003f));
         allModelMatrices[i] = T * S;
@@ -286,6 +290,7 @@ int main() {
     //Setup the Rabbit Structs
     for(unsigned int i=0; i<RABBIT_COUNT; i++){
         maleRabbits.emplace_back(&rabbit, &rabbitAnimators[i], &allModelMatrices[i]);
+        maleRabbits.back().locID = locIDs[i];
     }
     //Setup the SSBOs
     unsigned int boneSSBO;
@@ -298,7 +303,53 @@ int main() {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, modelSSBO);
     glBufferData(GL_SHADER_STORAGE_BUFFER, allModelMatrices.size()*sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, modelSSBO);
+
+    //Spawn and distribute Carrots
+    //Make the carrots
+    std::vector<glm::vec3> carrotVertices;
+    std::vector<unsigned int> carrotIndices;
+    std::vector<unsigned int> carrotMaterials;
+    meshlodah.loadFBX("carrot.fbx", carrotVertices, carrotIndices, carrotMaterials, false); 
+    Mesh carrot = Mesh(carrotVertices, carrotIndices);
+    //Put the material values in a buffer
+    glBindVertexArray(carrot.vao);
+    unsigned int carrotMat;
+    glGenBuffers(1, &carrotMat);
+    glBindBuffer(GL_ARRAY_BUFFER, carrotMat);
+    glBufferData(GL_ARRAY_BUFFER, carrotMaterials.size()*sizeof(unsigned int), carrotMaterials.data(), GL_STATIC_DRAW);
+    glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, sizeof(unsigned int), (void*)0);
+    glEnableVertexAttribArray(2);
+    glBindVertexArray(0);
+    //Generate a list of points for carrots to spawn at
+    //We reuse the rabbit spawning points
+    //Allocate random carrot location pool
+    RandomIdPool carrotPool(rabbitPoints.size());
+    int numCarrots = RABBIT_COUNT;//Always maintain number of carrots equivalent to the number of rabbits
+    numCarrots = std::min(numCarrots, (int)rabbitPoints.size());//For safety always clamp the carrots by number of available locations
+    std::vector<glm::vec4> carrotInstanceData;
+    //Put the carrot spawn positions and their pool IDs in the vector
+    carrotInstanceData.reserve(numCarrots);
+    for(unsigned int i=0; i<numCarrots; i++){
+        int locID = carrotPool.acquire(gen);
+        glm::vec3 spawnPoint = glm::vec3(rabbitPoints[locID].x, -0.2f, rabbitPoints[locID].y);
+        carrotInstanceData.push_back(glm::vec4(spawnPoint, locID));
+    }
+    //Send the instanceData as a buffer
+    unsigned int carrotPos;
+    glBindVertexArray(carrot.vao);
+    glGenBuffers(1, &carrotPos);
+    glBindBuffer(GL_ARRAY_BUFFER, carrotPos);
+    glBufferData(GL_ARRAY_BUFFER, carrotInstanceData.size()*sizeof(glm::vec4), carrotInstanceData.data(), GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(glm::vec4), (void*)0);
+    glEnableVertexAttribArray(3);
+    glVertexAttribDivisor(3, 1);
+    glBindVertexArray(0);
+
+    //Make the Shader
+    Shader carrotShader = Shader("src/carrot.vs", "src/carrot.fs");
     
+    //For deltatime calculations
+    lastFrame = static_cast<float>(glfwGetTime());
     while(!glfwWindowShouldClose(window)){
         float currentFrame = static_cast<float>(glfwGetTime());
         deltaTime = currentFrame - lastFrame;
@@ -355,6 +406,16 @@ int main() {
         glBindVertexArray(rabbit.vao);
         glDrawElementsInstanced(GL_TRIANGLES, rabbit.indices.size(), GL_UNSIGNED_INT, nullptr, RABBIT_COUNT);
         glBindVertexArray(0);
+
+        //Issue the draw call for the carrots
+        carrotShader.use();
+        carrotShader.setMat4("projection", projection);
+        carrotShader.setMat4("view", camera.GetViewMatrix());
+        carrotShader.setFloat("scale", 0.005f);
+        glBindVertexArray(carrot.vao);
+        glDrawElementsInstanced(GL_TRIANGLES, carrot.indices.size(), GL_UNSIGNED_INT, nullptr, numCarrots);
+        glBindVertexArray(0);
+
         //For the next frame
         //Update the states for all rabbits
         #pragma omp parallel for
