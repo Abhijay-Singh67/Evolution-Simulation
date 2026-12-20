@@ -19,6 +19,8 @@
 #include <omp.h>
 #include "animalKingdom.h"
 #include "randomPool.h"
+#include "gridSearch.h"
+#include<unordered_set>
 
 const int WINDOW_WIDTH = 1280;
 const int WINDOW_HEIGHT = 720;
@@ -57,6 +59,17 @@ float LACUNARITY = 2;
 float PERSISTENCE = 0.5;
 float AMPLITUDE = 6.5f;
 int WORLDSEED = 42;
+
+//Spatial Map
+std::unordered_map<int,std::vector<std::pair<glm::vec4,int>>> spatialMap;
+
+void computeSpatialMap(std::vector<glm::vec4>& carrotInstanceData){
+    spatialMap.clear();
+    for(unsigned int i=0; i<carrotInstanceData.size(); i++){
+        glm::vec3 pos = glm::vec3(carrotInstanceData[i]);
+        spatialMap[spatialHash(pos)].push_back({glm::vec4(pos,static_cast<int>(EntityType::Carrot)),carrotInstanceData[i].w});
+    }
+}
 
 int main() {
     if (!glfwInit()) {
@@ -344,9 +357,12 @@ int main() {
     glEnableVertexAttribArray(3);
     glVertexAttribDivisor(3, 1);
     glBindVertexArray(0);
-
     //Make the Shader
     Shader carrotShader = Shader("src/carrot.vs", "src/carrot.fs");
+
+    //Hashing the Locations needed to lookup
+    //Making the circular offsets for hash lookup
+    auto circularOffsets = buildCircularOffsets(static_cast<int>(std::ceil(6.0f + 1.41421356237f))); // ceil(8.5f)
     
     //For deltatime calculations
     lastFrame = static_cast<float>(glfwGetTime());
@@ -361,6 +377,9 @@ int main() {
         glClearColor(0.1f, 0.1f, 0.15f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
+
+        //Compute the spatial Map for this pass
+        computeSpatialMap(carrotInstanceData);
 
         //Issue the Draw Calls
         shader.use();
@@ -418,10 +437,36 @@ int main() {
 
         //For the next frame
         //Update the states for all rabbits
-        #pragma omp parallel for
+        std::unordered_set<int> removeCarrots;
         for(unsigned int i=0; i<RABBIT_COUNT; i++){
-            maleRabbits[i].update(deltaTime, noiseMap);
+            std::pair<int,int> flag = maleRabbits[i].update(deltaTime, noiseMap, spatialMap, circularOffsets);
+            if(flag.first == 1){//Delete the carrot
+                removeCarrots.insert(flag.second);
+            }
         }
+        //Remove the carrots from the instance and the pool
+        carrotInstanceData.erase(std::remove_if(carrotInstanceData.begin(),carrotInstanceData.end(),
+                [&](const glm::vec4& carrot){
+                    return removeCarrots.count(
+                        static_cast<int>(carrot.w)
+                    ) > 0;
+                }
+            ),
+            carrotInstanceData.end()
+        );
+        for(int i:removeCarrots){
+            carrotPool.release(i);
+        }
+        //Spawn new carrots to match rabbit population
+        int toSpawn = numCarrots - carrotInstanceData.size();
+        for(unsigned int i=0; i<toSpawn; i++){
+            int locID = carrotPool.acquire(gen);
+            glm::vec3 spawnPoint = glm::vec3(rabbitPoints[locID].x, -0.2f, rabbitPoints[locID].y);
+            carrotInstanceData.push_back(glm::vec4(spawnPoint, locID));
+        }
+        //Send the new data to the VBO
+        glBindBuffer(GL_ARRAY_BUFFER, carrotPos);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, carrotInstanceData.size()*sizeof(glm::vec4), carrotInstanceData.data());
 
         hud.beginFrame(window);
         std::ostringstream fps;

@@ -6,8 +6,21 @@
 #include "skeletalAnimation.h"
 #include "objects.h"
 #include<random>
+#include "gridSearch.h"
 
 extern int GRID_SIZE;
+
+int spatialHash(const glm::vec3& pos){
+    int x = static_cast<int>(std::floor(pos.x));
+    int z = static_cast<int>(std::floor(pos.z));
+
+    if(x < 0 || x >= GRID_SIZE ||
+       z < 0 || z >= GRID_SIZE){
+        return -1;
+    }
+
+    return z * GRID_SIZE + x;
+}
 
 inline thread_local std::mt19937 gen(std::random_device{}());
 float randomFloat(float min, float max){
@@ -68,7 +81,6 @@ bool validPosition(glm::vec3 pos, const std::vector<float>& noiseMap){
     if(noiseMap[GRID_SIZE*z+x]<0.0f) return false;
     return true;
 }
-
 struct MaleRabbit{
     Mesh* mesh;
     Animator* animator;
@@ -78,7 +90,7 @@ struct MaleRabbit{
     float hunger;
     float thirst;
     float reproductive_urge;
-    float HUNGER_THRESHOLD = 100000000000.6f;
+    float HUNGER_THRESHOLD = 3.5f;
     float THIRST_THRESHOLD = 1000000000000000.4f;
     float REPRODUCTION_THRESHOLD = 10000000000000000.55f;
 
@@ -92,6 +104,7 @@ struct MaleRabbit{
     float stateTimer = 0.0f;
     glm::vec3 moveDir = glm::vec3(0,0,-1);
     int locID;
+    float escapeTimer = 0.0f;
 
     MaleRabbit(Mesh* mesh, Animator* animator, glm::mat4* model): mesh(mesh), animator(animator), modelMatrix(model){
         //Initialize the state randomly
@@ -100,17 +113,68 @@ struct MaleRabbit{
         this->reproductive_urge = randomFloat(0, 1);
         //Initialize the genes randomly
         this->speed = randomFloat(3.0f, 5.0f);
-        this->eyesight = randomFloat(6.0f ,8.5f);
+        this->eyesight = randomFloat(4.0f ,6.0f);
         this->attractiveness = randomFloat(1.0f, 10.0f);
         decomposeTRS(*modelMatrix, transform.position, transform.orientation, transform.scale);
     }
 
-    void update(float deltaTime,const std::vector<float>& noiseMap){
+    void wander(float time){
+        //Choose a random direction to move in
+        STATE = 1; //Set state to running
+        stateTimer = time; //Stay in run for 1.75s
+        float theta  = randomFloat(0.0f, 6.2831853f);
+        moveDir = glm::vec3(std::cos(theta), 0.0f, std::sin(theta));
+        animator->crossFade("Armature.001|Armature.001|Run");
+    }
+
+    std::pair<int,int> update(float deltaTime,const std::vector<float>& noiseMap, std::unordered_map<int, std::vector<std::pair<glm::vec4,int>>>& spatialHash, std::vector<GridOffset>& circularOffsets){
         this->hunger += randomFloat(0.05, 0.1)*deltaTime;
         this->thirst += randomFloat(0.05, 0.1)*deltaTime;
         this->reproductive_urge += randomFloat(0.05, 0.08)*deltaTime;
+        if(escapeTimer > 0.0f){
+            escapeTimer -=deltaTime;
+
+            if(!move(moveDir, deltaTime, noiseMap)){
+                wander(1.5f);
+            }
+
+            return {0,0};
+        }
+        stateTimer -= deltaTime;//Update the timer
+        //Perform the perception search once
+        PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets);
+
+        //Make decision on what you want to do
         if(hunger>HUNGER_THRESHOLD){
             //Find Food
+            //Look to see if you can find some food in the eyesight radius
+            if(res.foundCarrot){
+                glm::vec3 dir = res.closestCarrotPos - transform.position;
+                dir.y = 0;//Make sure since carrots are at some y offset
+                //Move in the direction of food
+                if(res.closestCarrotDistSq>0.25f){//Carrot is far
+                    moveDir = glm::normalize(dir);
+                    STATE = 1;
+                    animator->crossFade("Armature.001|Armature.001|Run");
+                    glm::vec3 newPos = transform.position + moveDir * speed * deltaTime;
+                    if(!validPosition(newPos, noiseMap)){
+                        escapeTimer = randomFloat(2.0f, 4.0f);
+                        wander(escapeTimer);
+                    }
+                }else{
+                    //Reached the carrot
+                    STATE = 0;
+                    stateTimer = randomFloat(0.75f, 1.0f);
+                    animator->crossFade("Armature.001|Armature.001|Idle");
+                    //Eat the Carrot
+                    //Decrease Hunger
+                    hunger -= randomFloat(2,3);
+                    return {1,res.closestCarrotLocID};
+                }
+            }else if(stateTimer <= 0.0f){
+                //Look for the carrot randomly
+                wander(1.5f);
+            }
         }else if(thirst>THIRST_THRESHOLD){
             //Find Water
         }else if(reproductive_urge>REPRODUCTION_THRESHOLD){
@@ -118,35 +182,33 @@ struct MaleRabbit{
             //Kinda Tough to do ngl :(
         }else{
             //Just Wander around or do nothing
-            stateTimer -= deltaTime;//Update the timer
             if(stateTimer<0.0f){
                 //Switch states
-                STATE = randomFloat(0,1)>0.5f?0:1;
-                stateTimer = STATE==0?0.75:1.5;//Stay in idle for 0.75s and run for 1.75s
-                if(STATE==1){
-                    //Choose a random direction to move in
-                    moveDir = randomVector();
-                    moveDir.y=0;
-                    float d = glm::length(moveDir);
-                    if(d < 1e-6f){
-                        moveDir = glm::vec3(0,0,-1);
-                    }else{
-                        moveDir /= d;
-                    }
-                    animator->crossFade("Armature.001|Armature.001|Run");
+                if(randomFloat(0,1)>0.5f){
+                    //Just Wander around
+                    wander(1.5);
                 }else{
-                    animator->crossFade("Armature.001|Armature.001|Idle");
-                }
-            }
-            if(STATE==1){
-                if(!move(moveDir, deltaTime, noiseMap)){
-                    //If unable to move switch to being idle
                     STATE = 0;
+                    stateTimer = randomFloat(0.75,2);
                     animator->crossFade("Armature.001|Armature.001|Idle");
-                    stateTimer = 0.3;
                 }
             }
         }
+
+        //Execute Movement EVERY FRAME
+        if(STATE == 1){
+            animator->crossFade("Armature.001|Armature.001|Run");
+
+            if(!move(moveDir, deltaTime, noiseMap)){
+                STATE = 0;
+                stateTimer = 0.5f;
+                animator->crossFade("Armature.001|Armature.001|Idle");
+            }
+        }else if(STATE == 0){
+            animator->crossFade("Armature.001|Armature.001|Idle");
+        }
+
+        return {0,0};//Flag 0 means everything is okay
     }
 
     bool move(glm::vec3 direction, float deltaTime,const std::vector<float>& noiseMap){
