@@ -8,6 +8,7 @@ layout(location = 4) in vec4 aWeights;
 
 uniform mat4 view;
 uniform mat4 projection;
+uniform mat4 globalMeshTransform;
 layout(std430, binding = 0) readonly buffer BoneBuffer {
     mat4 boneMatrices[];
 };
@@ -42,7 +43,7 @@ void main(){
         skinnedPos = vec4(aPos, 1.0f);
     }
 
-    vec4 worldPos = modelMatrices[gl_InstanceID] * skinnedPos;
+    vec4 worldPos = modelMatrices[gl_InstanceID] * globalMeshTransform * skinnedPos;
     material = aMaterial;
     gl_Position = projection * view * worldPos;
 }

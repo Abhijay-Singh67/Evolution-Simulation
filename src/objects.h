@@ -14,6 +14,14 @@ class Transform{
         glm::vec3 rotation;
         glm::vec3 scale;
         glm::quat orientation;
+
+        Transform(){
+            this->position = glm::vec3(0.0f);
+            this->rotation = glm::vec3(0.0f);
+            this->scale = glm::vec3(1.0f);
+            this->orientation = glm::quat(glm::radians(this->rotation));
+        }
+
         Transform(glm::vec3 position, glm::vec3 rotation, glm::vec3 scale){
             this->position = position;
             this->rotation = rotation;
@@ -32,6 +40,13 @@ class Transform{
 
         void updateScale(glm::vec3 newScale){
             this->scale = newScale;
+        }
+
+        glm::mat4 getModel(){
+            glm::mat4 T = glm::translate(glm::mat4(1.0f), position);
+            glm::mat4 R = glm::mat4_cast(orientation);
+            glm::mat4 S = glm::scale(glm::mat4(1.0f), scale);
+            return T * R * S;
         }
 };
 
