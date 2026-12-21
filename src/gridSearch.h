@@ -56,6 +56,10 @@ struct PerceptionResult {
     glm::vec3 closestWolfPos = glm::vec3(0.0f);
     float closestWolfDistSq = FLT_MAX;
     int closestWolfLocID = -1;
+
+    bool foundWater = false;
+    glm::vec3 closestWaterPos = glm::vec3(0.0f);
+    float closestWaterDistSq = FLT_MAX;
 };
 
 inline PerceptionResult perceptionSearch(
@@ -63,7 +67,8 @@ inline PerceptionResult perceptionSearch(
     float eyesight,
     int gridSize,
     const std::unordered_map<int, std::vector<std::pair<glm::vec4, int>>>& spatialMap,
-    const std::vector<GridOffset>& circularOffsets
+    const std::vector<GridOffset>& circularOffsets,
+    const std::vector<float>& noiseMap
 ){
     PerceptionResult result;
 
@@ -103,6 +108,24 @@ inline PerceptionResult perceptionSearch(
         //Find the entities present in this cell
         int hash = nz * gridSize + nx;
         auto it = spatialMap.find(hash);
+        //Look if the cell is a water source
+        bool water = noiseMap[hash]<0.0f;
+        std::pair<int,int> diff[4] = {{0,0},{1,0},{0,1},{1,1}};
+        //If the cell is a water source and we haven't found one yet, add it
+        if(water && result.foundWater==false){
+            result.foundWater = true;
+            //Check for the closest corner
+            for(auto& [dx,dz]:diff){
+                if(nx+dx>=0 && nx+dx<gridSize && nz+dz>=0 && nz+dz<gridSize){
+                    glm::vec3 d = glm::vec3(nx+dx,0,nz+dz) - pos;
+                    float dist = glm::dot(d,d);
+                    if(dist<result.closestWaterDistSq){
+                        result.closestWaterDistSq = dist;
+                        result.closestWaterPos = glm::vec3(d+pos);
+                    }
+                }
+            }
+        }
 
         //If there are no entities in this cell move on
         if(it == spatialMap.end()){

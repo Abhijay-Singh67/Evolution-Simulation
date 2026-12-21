@@ -90,8 +90,8 @@ struct MaleRabbit{
     float hunger;
     float thirst;
     float reproductive_urge;
-    float HUNGER_THRESHOLD = 3.5f;
-    float THIRST_THRESHOLD = 1000000000000000.4f;
+    float HUNGER_THRESHOLD = randomFloat(1.8,2.1);
+    float THIRST_THRESHOLD = randomFloat(1.8,2.1);
     float REPRODUCTION_THRESHOLD = 10000000000000000.55f;
 
     //Genes
@@ -142,7 +142,7 @@ struct MaleRabbit{
         }
         stateTimer -= deltaTime;//Update the timer
         //Perform the perception search once
-        PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets);
+        PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets, noiseMap);
 
         //Make decision on what you want to do
         if(hunger>HUNGER_THRESHOLD){
@@ -168,7 +168,10 @@ struct MaleRabbit{
                     animator->crossFade("Armature.001|Armature.001|Idle");
                     //Eat the Carrot
                     //Decrease Hunger
-                    hunger -= randomFloat(2,3);
+                    hunger -= randomFloat(0.7,1.6);
+                    //Increase thirst
+                    thirst += randomFloat(0.6, 0.9);
+                    std::cout<<"Rabbit "<<this->locID<<" ate a carrot.\n";
                     return {1,res.closestCarrotLocID};
                 }
             }else if(stateTimer <= 0.0f){
@@ -177,6 +180,34 @@ struct MaleRabbit{
             }
         }else if(thirst>THIRST_THRESHOLD){
             //Find Water
+            //Look to see if there is a water source in eyesight
+            if(res.foundWater){
+                glm::vec3 dir = res.closestWaterPos - transform.position;
+                dir.y = 0;
+                //Move in the direction of water
+                if(res.closestWaterDistSq > 0.25f){//Water is far go there
+                    moveDir = glm::normalize(dir);
+                    STATE = 1;
+                    animator->crossFade("Armature.001|Armature.001|Run");
+                    glm::vec3 newPos = transform.position + moveDir * speed * deltaTime;
+                    if(!validPosition(newPos, noiseMap)){
+                        escapeTimer = randomFloat(2.0f, 4.0f);
+                        wander(escapeTimer);
+                    }
+                }else{
+                    //Reached the water source
+                    STATE = 0;
+                    stateTimer = randomFloat(0.75f, 1.0f);
+                    animator->crossFade("Armature.001|Armature.001|Idle");
+                    //Drink water
+                    //Decrease thirst
+                    thirst -= randomFloat(1.2, 1.7);
+                    std::cout<<"Rabbit "<<this->locID<<" drank water.\n";
+                }
+            }else if(stateTimer <= 0.0f){
+                //Look for water randomly
+                wander(1.5f);
+            }
         }else if(reproductive_urge>REPRODUCTION_THRESHOLD){
             //Find Partner
             //Kinda Tough to do ngl :(
