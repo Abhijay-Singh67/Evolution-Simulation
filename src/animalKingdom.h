@@ -10,6 +10,21 @@
 
 extern int GRID_SIZE;
 
+struct BirthEvent{
+    int motherIndex;
+    int fatherIndex;
+    int numChildren;
+
+    BirthEvent(int m, int f, int n) : motherIndex(m), fatherIndex(f), numChildren(n){}
+};
+
+struct MatingEvent{
+    int maleIndex;
+    int femaleIndex;
+
+    MatingEvent(int m, int f) : maleIndex(m), femaleIndex(f){}
+};
+
 int spatialHash(const glm::vec3& pos){
     int x = static_cast<int>(std::floor(pos.x));
     int z = static_cast<int>(std::floor(pos.z));
@@ -94,11 +109,14 @@ struct Rabbit{
     float HUNGER_THRESHOLD = randomFloat(1.8,2.1);
     float THIRST_THRESHOLD = randomFloat(1.8,2.1);
     float REPRODUCTION_THRESHOLD;
+    bool child = false;
+    float childTimer = 0.0f;
 
     //Genes
     float speed;
     float eyesight;
     float attractiveness;
+    float gestation_period;
 
     //Other Variables
     int STATE = 0; // 0-> IDLE, 1->MOVING, 2->DEAD
@@ -120,6 +138,7 @@ struct Rabbit{
         this->speed = randomFloat(3.0f, 5.0f);
         this->eyesight = randomFloat(4.0f ,6.0f);
         this->attractiveness = randomFloat(0.0f, 10.0f);
+        this->gestation_period = randomFloat(3, 8);
         decomposeTRS(*modelMatrix, transform.position, transform.orientation, transform.scale);
     }
 
@@ -152,6 +171,18 @@ struct Rabbit{
         return true;
     }
 
+    void updateMetabolism(float deltaTime, float pregnancyProgress = 0.0f){
+        float speedFactor = speed / 4.0f;
+        speedFactor *= speedFactor;
+        float activity = (STATE == 1) ? 1.0f : 0.0f;
+        float growth = child ? 1.0f : 0.0f;
+
+        float hungerRate =0.04f +0.035f * activity * speedFactor +0.06f * growth +0.20f * pregnancyProgress;
+        float thirstRate =0.04f +0.035f * activity * speedFactor +0.03f * growth +0.12f * pregnancyProgress;
+
+        hunger += hungerRate * deltaTime;
+        thirst += thirstRate * deltaTime;
+    }
 };
 struct MaleRabbit : public Rabbit{
 
@@ -160,9 +191,19 @@ struct MaleRabbit : public Rabbit{
     }
 
     std::pair<int,int> update(float deltaTime,const std::vector<float>& noiseMap, std::unordered_map<int, std::vector<std::pair<glm::vec4,int>>>& spatialHash, std::vector<GridOffset>& circularOffsets){
-        this->hunger += randomFloat(0.05, 0.1)*deltaTime;
-        this->thirst += randomFloat(0.05, 0.1)*deltaTime;
+        updateMetabolism(deltaTime);
         this->reproductive_urge += randomFloat(0.05, 0.08)*deltaTime;
+        if(child){
+            reproductive_urge = 0;
+            childTimer -= deltaTime;
+            if(childTimer <= 0.0f){
+                child = false;
+                std::cout<<"Rabbit "<<locID<<" grew up.\n";
+                transform.scale = glm::vec3(0.003f);
+                childTimer = 0.0f;
+                *modelMatrix =glm::translate(glm::mat4(1.0f), transform.position) *glm::mat4_cast(transform.orientation) *glm::scale(glm::mat4(1.0f), transform.scale);
+            }
+        }
         if(triedMating){
             if(matedSuccessfully){
                 reproductive_urge = 0;
@@ -284,7 +325,6 @@ struct MaleRabbit : public Rabbit{
                     animator->crossFade("Armature.001|Armature.001|Idle");
                     //Try to mate
                     triedMating = true;
-                    matePartnerID = res.closestFemaleLocID;
                     return {2, res.closestFemaleLocID};
                 }
             }else if(stateTimer <= 0.0f){
@@ -324,18 +364,44 @@ struct MaleRabbit : public Rabbit{
 };
 
 struct FemaleRabbit : public Rabbit{
-    //Feale specific Genes
-    float gestation_period;
+    
+    //Female specific properties
+    bool pregnant = false;
+    float pregnancyTimer = 0.0f;
 
     FemaleRabbit(Mesh* mesh, Animator* animator, glm::mat4* model): Rabbit(mesh, animator, model){
-        this->gestation_period = randomFloat(3, 8);
-        REPRODUCTION_THRESHOLD = randomFloat(3, 8);
+        REPRODUCTION_THRESHOLD = randomFloat(4, 8);
     }
 
     std::pair<int,int> update(float deltaTime,const std::vector<float>& noiseMap, std::unordered_map<int, std::vector<std::pair<glm::vec4,int>>>& spatialHash, std::vector<GridOffset>& circularOffsets){
-        this->hunger += randomFloat(0.05, 0.1)*deltaTime;
-        this->thirst += randomFloat(0.05, 0.1)*deltaTime;
-        this->reproductive_urge += randomFloat(0.03, 0.06)*deltaTime;
+        float pregnancyProgress = pregnant? glm::clamp(1.0f - pregnancyTimer / gestation_period,0.0f, 1.0f): 0.0f;
+        updateMetabolism(deltaTime, pregnancyProgress);
+        this->reproductive_urge += pregnant?0:randomFloat(0.03, 0.06)*deltaTime;
+        if(child){
+            reproductive_urge = 0;
+            childTimer -= deltaTime;
+            if(childTimer <= 0.0f){
+                child = false;
+                std::cout<<"Rabbit "<<locID<<" grew up.\n";
+                transform.scale = glm::vec3(0.003f);
+                childTimer = 0.0f;
+                *modelMatrix =glm::translate(glm::mat4(1.0f), transform.position) *glm::mat4_cast(transform.orientation) *glm::scale(glm::mat4(1.0f), transform.scale);
+            }
+        }
+        if(pregnant){
+            pregnancyTimer -= deltaTime;
+            if(pregnancyTimer <= 0.0f){
+                pregnant = false;
+                pregnancyTimer = 0.0f;
+
+                STATE = 0;
+                escapeTimer = 0.0f;
+                restTimer = randomFloat(2.0f, 3.0f);
+
+                animator->crossFade("Armature.001|Armature.001|Idle");
+                return {3,matePartnerID};
+            }
+        }
         if(triedMating){
             if(matedSuccessfully){
                 reproductive_urge = 0;
@@ -434,7 +500,7 @@ struct FemaleRabbit : public Rabbit{
                 //Look for water randomly
                 wander(1.5f);
             }
-        }else if(reproductive_urge>REPRODUCTION_THRESHOLD){
+        }else if(!pregnant && reproductive_urge>REPRODUCTION_THRESHOLD){
             //Find Partner
             //Look to see if there is a male in eyesight
             if(res.foundMale){
@@ -457,7 +523,6 @@ struct FemaleRabbit : public Rabbit{
                     animator->crossFade("Armature.001|Armature.001|Idle");
                     //Try to mate
                     triedMating = true;
-                    matePartnerID = res.closestMaleLocID;
                     return {2, res.closestMaleLocID};
                 }
             }else if(stateTimer <= 0.0f){
@@ -495,6 +560,4 @@ struct FemaleRabbit : public Rabbit{
         return {0,0};//Flag 0 means everything is okay
     }
 };
-
-
 #endif
