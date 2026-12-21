@@ -254,56 +254,82 @@ int main() {
     glEnableVertexAttribArray(4);
 
     //Make multiple Rabbits
-    int RABBIT_COUNT = 100;
+    int RABBIT_COUNT = 100; //Initial Rabbit Population
     const int BONE_COUNT = rabbitAnimation.skeleton->skeleton.boneMap.size();
     std::vector<glm::mat4> allBoneMatrices(RABBIT_COUNT * BONE_COUNT, glm::mat4(1.0f));
+    //Add different animators for all rabbits
     std::vector<Animator> rabbitAnimators;
+    rabbitAnimators.reserve(RABBIT_COUNT);
     //Add different model matrices for all rabbits
-    std::vector<glm::mat4> allModelMatrices(RABBIT_COUNT, glm::mat4(1.0f));
-    //Add different rabbit structs
-    std::vector<MaleRabbit> maleRabbits;
-    maleRabbits.reserve(RABBIT_COUNT);
+    std::vector<glm::mat4> allModelMatrices;
+    allModelMatrices.reserve(RABBIT_COUNT);
 
-    //Generate different positions for the rabbits
-    std::vector<glm::vec2> rabbitPoints;
-    PoissonDiskSampling::generatePoints(rabbitPoints, GRID_SIZE, GRID_SIZE, 3.0f, 30, WORLDSEED);
+    //Generate different spawn Locations
+    std::vector<glm::vec2> spawnPoints;
+    PoissonDiskSampling::generatePoints(spawnPoints, GRID_SIZE, GRID_SIZE, 3.0f, 30, WORLDSEED);
     //Remove the points that fall in water
-    rabbitPoints.erase(
-        std::remove_if(rabbitPoints.begin(), rabbitPoints.end(),
+    spawnPoints.erase(
+        std::remove_if(spawnPoints.begin(), spawnPoints.end(),
             [&](const glm::vec2& p) {
                 int x = std::floor(p.x);
                 int z = std::floor(p.y);
 
                 return noiseMap[GRID_SIZE * z + x] < 0.0f;
             }),
-        rabbitPoints.end()
+        spawnPoints.end()
     );
+    
     //For safety we clamp the number of rabbits by the number of found points
-    RABBIT_COUNT = std::min(RABBIT_COUNT, (int)rabbitPoints.size());
+    RABBIT_COUNT = std::min(RABBIT_COUNT, (int)spawnPoints.size());
+    //Add male rabbit structs
+    std::vector<MaleRabbit> maleRabbits;
+    maleRabbits.reserve(RABBIT_COUNT/2);
+    //Add female rabbit structs
+    std::vector<FemaleRabbit> femaleRabbits;
+    femaleRabbits.reserve(RABBIT_COUNT - RABBIT_COUNT/2);
+
+    //Make an entity SSBO index map
+    //This puts the index of the SSBO data at the instance location in the vector
+    std::vector<int> maleIndexMap;
+    std::vector<int> femaleIndexMap;
+    maleIndexMap.reserve(RABBIT_COUNT/2);
+    femaleIndexMap.reserve(RABBIT_COUNT- RABBIT_COUNT/2);
     //Make the random position pool for the rabbits
-    RandomIdPool rabbitPool = RandomIdPool(rabbitPoints.size());
+    RandomIdPool rabbitPool = RandomIdPool(spawnPoints.size());
     std::vector<int> locIDs;
     locIDs.reserve(RABBIT_COUNT);
-    //Put all the initial model matrices in the vector
-    for(unsigned int i=0; i<RABBIT_COUNT; i++){
+    //Put all the initial model matrices and animators in their vectors
+    for(unsigned int i=0; i<RABBIT_COUNT/2; i++){
         int locID = rabbitPool.acquire(gen);
         locIDs.push_back(locID);
-        glm::vec3 p = glm::vec3(rabbitPoints[locID].x, 0, rabbitPoints[locID].y);
+        glm::vec3 p = glm::vec3(spawnPoints[locID].x, 0, spawnPoints[locID].y);
         glm::mat4 T = glm::translate(glm::mat4(1.0f), p);
         glm::mat4 S = glm::scale(glm::mat4(1.0f), glm::vec3(0.003f));
-        allModelMatrices[i] = T * S;
-    }
-    //setup the animators
-    //Make the Rabbit Animator Objects
-    rabbitAnimators.reserve(RABBIT_COUNT);
-    for(unsigned int i=0; i<RABBIT_COUNT; i++){
+        allModelMatrices.push_back(T * S);
         rabbitAnimators.emplace_back(rabbitAnimation);
         rabbitAnimators.back().play("Armature.001|Armature.001|Idle");
+        maleIndexMap.push_back(allModelMatrices.size()-1);
+    }
+    for(unsigned int i=0; i<RABBIT_COUNT - RABBIT_COUNT/2; i++){
+        int locID = rabbitPool.acquire(gen);
+        locIDs.push_back(locID);
+        glm::vec3 p = glm::vec3(spawnPoints[locID].x, 0, spawnPoints[locID].y);
+        glm::mat4 T = glm::translate(glm::mat4(1.0f), p);
+        glm::mat4 S = glm::scale(glm::mat4(1.0f), glm::vec3(0.003f));
+        allModelMatrices.push_back(T * S);
+        rabbitAnimators.emplace_back(rabbitAnimation);
+        rabbitAnimators.back().play("Armature.001|Armature.001|Idle");
+        femaleIndexMap.push_back(allModelMatrices.size()-1);
     }
     //Setup the Rabbit Structs
-    for(unsigned int i=0; i<RABBIT_COUNT; i++){
+    for(const unsigned int i : maleIndexMap){
         maleRabbits.emplace_back(&rabbit, &rabbitAnimators[i], &allModelMatrices[i]);
         maleRabbits.back().locID = locIDs[i];
+    }
+
+    for(const unsigned int i : femaleIndexMap){
+        femaleRabbits.emplace_back(&rabbit, &rabbitAnimators[i], &allModelMatrices[i]);
+        femaleRabbits.back().locID = locIDs[i];
     }
     //Setup the SSBOs
     unsigned int boneSSBO;
@@ -316,6 +342,23 @@ int main() {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, modelSSBO);
     glBufferData(GL_SHADER_STORAGE_BUFFER, allModelMatrices.size()*sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, modelSSBO);
+    //Setup the entity index maps
+    glBindVertexArray(rabbit.vao);
+    unsigned int maleMap;
+    glGenBuffers(1, &maleMap);
+    glBindBuffer(GL_ARRAY_BUFFER, maleMap);
+    glBufferData(GL_ARRAY_BUFFER, maleIndexMap.size()*sizeof(int), maleIndexMap.data(), GL_DYNAMIC_DRAW);
+    glVertexAttribIPointer(5, 1, GL_INT, sizeof(int), (void*)0);
+    glEnableVertexAttribArray(5);
+    glVertexAttribDivisor(5, 1);
+    unsigned int femaleMap;
+    glGenBuffers(1, &femaleMap);
+    glBindBuffer(GL_ARRAY_BUFFER, femaleMap);
+    glBufferData(GL_ARRAY_BUFFER, femaleIndexMap.size()*sizeof(int), femaleIndexMap.data(), GL_DYNAMIC_DRAW);
+    glVertexAttribIPointer(6, 1, GL_INT, sizeof(int), (void*)0);
+    glEnableVertexAttribArray(6);
+    glVertexAttribDivisor(6, 1);
+    glBindVertexArray(0);
 
     //Spawn and distribute Carrots
     //Make the carrots
@@ -336,15 +379,15 @@ int main() {
     //Generate a list of points for carrots to spawn at
     //We reuse the rabbit spawning points
     //Allocate random carrot location pool
-    RandomIdPool carrotPool(rabbitPoints.size());
+    RandomIdPool carrotPool(spawnPoints.size());
     int numCarrots = RABBIT_COUNT;//Always maintain number of carrots equivalent to the number of rabbits
-    numCarrots = std::min(numCarrots, (int)rabbitPoints.size());//For safety always clamp the carrots by number of available locations
+    numCarrots = std::min(numCarrots, (int)spawnPoints.size());//For safety always clamp the carrots by number of available locations
     std::vector<glm::vec4> carrotInstanceData;
     //Put the carrot spawn positions and their pool IDs in the vector
     carrotInstanceData.reserve(numCarrots);
     for(unsigned int i=0; i<numCarrots; i++){
         int locID = carrotPool.acquire(gen);
-        glm::vec3 spawnPoint = glm::vec3(rabbitPoints[locID].x, -0.2f, rabbitPoints[locID].y);
+        glm::vec3 spawnPoint = glm::vec3(spawnPoints[locID].x, -0.2f, spawnPoints[locID].y);
         carrotInstanceData.push_back(glm::vec4(spawnPoint, locID));
     }
     //Send the instanceData as a buffer
@@ -423,7 +466,16 @@ int main() {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, modelSSBO);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, allModelMatrices.size()*sizeof(glm::mat4), allModelMatrices.data());
         glBindVertexArray(rabbit.vao);
-        glDrawElementsInstanced(GL_TRIANGLES, rabbit.indices.size(), GL_UNSIGNED_INT, nullptr, RABBIT_COUNT);
+        //Draw Male Rabbits
+        glEnableVertexAttribArray(5);
+        glDisableVertexAttribArray(6);
+        rabbitShader.setInt("isMale", 1);
+        glDrawElementsInstanced(GL_TRIANGLES, rabbit.indices.size(), GL_UNSIGNED_INT, nullptr, maleRabbits.size());
+        //Draw Female Rabbits
+        glDisableVertexAttribArray(5);
+        glEnableVertexAttribArray(6);
+        rabbitShader.setInt("isMale", 0);
+        glDrawElementsInstanced(GL_TRIANGLES, rabbit.indices.size(), GL_UNSIGNED_INT, nullptr, femaleRabbits.size());
         glBindVertexArray(0);
 
         //Issue the draw call for the carrots
@@ -438,12 +490,21 @@ int main() {
         //For the next frame
         //Update the states for all rabbits
         std::unordered_set<int> removeCarrots;
-        for(unsigned int i=0; i<RABBIT_COUNT; i++){
-            std::pair<int,int> flag = maleRabbits[i].update(deltaTime, noiseMap, spatialMap, circularOffsets);
-            if(flag.first == 1){//Delete the carrot
+        //Update the states for male rabbits
+        for(auto& rabbit: maleRabbits){
+            auto flag = rabbit.update(deltaTime, noiseMap, spatialMap, circularOffsets);
+            if(flag.first==1){//Delete the carrot
                 removeCarrots.insert(flag.second);
             }
         }
+        //Update the states for female rabbits
+        for(auto& rabbit: femaleRabbits){
+            auto flag = rabbit.update(deltaTime, noiseMap, spatialMap, circularOffsets);
+            if(flag.first==1){//Delete the carrot
+                removeCarrots.insert(flag.second);
+            }
+        }
+
         //Remove the carrots from the instance and the pool
         carrotInstanceData.erase(std::remove_if(carrotInstanceData.begin(),carrotInstanceData.end(),
                 [&](const glm::vec4& carrot){
@@ -461,7 +522,7 @@ int main() {
         int toSpawn = numCarrots - carrotInstanceData.size();
         for(unsigned int i=0; i<toSpawn; i++){
             int locID = carrotPool.acquire(gen);
-            glm::vec3 spawnPoint = glm::vec3(rabbitPoints[locID].x, -0.2f, rabbitPoints[locID].y);
+            glm::vec3 spawnPoint = glm::vec3(spawnPoints[locID].x, -0.2f, spawnPoints[locID].y);
             carrotInstanceData.push_back(glm::vec4(spawnPoint, locID));
         }
         //Send the new data to the VBO

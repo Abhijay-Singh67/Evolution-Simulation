@@ -5,6 +5,8 @@ layout (location = 1) in vec3 aNormal;
 layout (location = 2) in uint aMaterial;
 layout(location = 3) in ivec4 aBoneIDs;
 layout(location = 4) in vec4 aWeights;
+layout (location = 5) in int aMaleIndex;
+layout (location = 6) in int aFemaleIndex;
 
 uniform mat4 view;
 uniform mat4 projection;
@@ -17,13 +19,17 @@ layout(std430, binding = 1) readonly buffer ModelBuffer{
 };
 
 uniform int bonesPerInstance;
+uniform int isMale;
 
 flat out uint material;
+flat out int gender;
 
 void main(){
-
+    gender = isMale;
     vec4 skinnedPos = vec4(0.0f);
     float totalWeight = 0.0f;
+
+    int instanceID = isMale==1?aMaleIndex:aFemaleIndex;
 
     for(int i=0; i<4; i++){
         int id = aBoneIDs[i];
@@ -32,7 +38,7 @@ void main(){
         }
         float weight = aWeights[i];
 
-        int index = gl_InstanceID * bonesPerInstance + id;
+        int index = instanceID * bonesPerInstance + id;
         skinnedPos += weight * boneMatrices[index] * vec4(aPos, 1.0f);
         totalWeight += weight;
     }
@@ -43,7 +49,7 @@ void main(){
         skinnedPos = vec4(aPos, 1.0f);
     }
 
-    vec4 worldPos = modelMatrices[gl_InstanceID] * globalMeshTransform * skinnedPos;
+    vec4 worldPos = modelMatrices[instanceID] * globalMeshTransform * skinnedPos;
     material = aMaterial;
     gl_Position = projection * view * worldPos;
 }
