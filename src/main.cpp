@@ -63,12 +63,31 @@ int WORLDSEED = 42;
 //Spatial Map
 std::unordered_map<int,std::vector<std::pair<glm::vec4,int>>> spatialMap;
 
-void computeSpatialMap(std::vector<glm::vec4>& carrotInstanceData){
+void computeSpatialMap(const std::vector<glm::vec4>& carrotInstanceData, const std::vector<MaleRabbit>& maleRabbits, const std::vector<FemaleRabbit>& femaleRabbits){
     spatialMap.clear();
+    //Carrots
     for(unsigned int i=0; i<carrotInstanceData.size(); i++){
         glm::vec3 pos = glm::vec3(carrotInstanceData[i]);
         spatialMap[spatialHash(pos)].push_back({glm::vec4(pos,static_cast<int>(EntityType::Carrot)),carrotInstanceData[i].w});
     }
+    for(unsigned int i=0; i<maleRabbits.size(); i++){
+        glm::vec3 pos = maleRabbits[i].transform.position;
+        spatialMap[spatialHash(pos)].push_back({glm::vec4(pos,static_cast<int>(EntityType::MaleRabbit)), i});
+    }
+    for(unsigned int i=0; i<femaleRabbits.size(); i++){
+        glm::vec3 pos = femaleRabbits[i].transform.position;
+        spatialMap[spatialHash(pos)].push_back({glm::vec4(pos,static_cast<int>(EntityType::FemaleRabbit)), i});
+    }
+}
+
+bool tryMating(MaleRabbit& male, FemaleRabbit& female){
+    float alpha = 0.5f;
+    float attraction = (male.attractiveness*female.attractiveness)/100.0f;
+    float hm = std::max(0.0f, male.hunger)/male.HUNGER_THRESHOLD;
+    float hf = std::max(0.0f, female.hunger)/female.HUNGER_THRESHOLD;
+    float fitness = std::exp(-alpha * (hm*hm + hf*hf));
+    float probability = attraction * fitness;
+    return randomFloat(0,1) < probability;
 }
 
 int main() {
@@ -422,7 +441,7 @@ int main() {
         glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
 
         //Compute the spatial Map for this pass
-        computeSpatialMap(carrotInstanceData);
+        computeSpatialMap(carrotInstanceData, maleRabbits, femaleRabbits);
 
         //Issue the Draw Calls
         shader.use();
@@ -495,6 +514,11 @@ int main() {
             auto flag = rabbit.update(deltaTime, noiseMap, spatialMap, circularOffsets);
             if(flag.first==1){//Delete the carrot
                 removeCarrots.insert(flag.second);
+            }else if(flag.first==2){//Try to mate with the rabbit
+                if(tryMating(rabbit, femaleRabbits[flag.second])){
+                    //If they successfully mate
+                    rabbit.matedSuccessfully = true;
+                }
             }
         }
         //Update the states for female rabbits
@@ -502,6 +526,11 @@ int main() {
             auto flag = rabbit.update(deltaTime, noiseMap, spatialMap, circularOffsets);
             if(flag.first==1){//Delete the carrot
                 removeCarrots.insert(flag.second);
+            }else if(flag.first==2){//Try to mate with the rabbit
+                if(tryMating(maleRabbits[flag.second], rabbit)){
+                    //If they successfully mate
+                    rabbit.matedSuccessfully = true;
+                }
             }
         }
 

@@ -60,6 +60,16 @@ struct PerceptionResult {
     bool foundWater = false;
     glm::vec3 closestWaterPos = glm::vec3(0.0f);
     float closestWaterDistSq = FLT_MAX;
+
+    bool foundMale = false;
+    glm::vec3 closestMalePos = glm::vec3(0.0f);
+    float closestMaleDistSq = FLT_MAX;
+    int closestMaleLocID = -1;
+
+    bool foundFemale = false;
+    glm::vec3 closestFemalePos = glm::vec3(0.0f);
+    float closestFemaleDistSq = FLT_MAX;
+    int closestFemaleLocID = -1;
 };
 
 inline PerceptionResult perceptionSearch(
@@ -166,6 +176,20 @@ inline PerceptionResult perceptionSearch(
                 result.closestCarrotPos = targetPos;
                 result.closestCarrotDistSq = distSq;
                 result.closestCarrotLocID = locID;
+            }
+            //Check if we found a closer male rabbit
+            if(type == EntityType::MaleRabbit && result.closestMaleDistSq){
+                result.foundMale = true;
+                result.closestMalePos = targetPos;
+                result.closestMaleDistSq = distSq;
+                result.closestMaleLocID = locID;
+            }
+            //Check if we found a closer female rabbit
+            if(type == EntityType::FemaleRabbit && result.closestFemaleDistSq){
+                result.foundFemale = true;
+                result.closestFemalePos = targetPos;
+                result.closestFemaleDistSq = distSq;
+                result.closestFemaleLocID = locID;
             }
             //Check if we found a closer wolf
             else if(type == EntityType::Wolf &&
