@@ -108,22 +108,19 @@ void computeSpatialMap(const std::vector<glm::vec4>& carrotInstanceData, RabbitM
     //Foxes
     for(int i:foxes.indices()){
         AnimalHandle h = foxes.handle(i);
-        auto* fox = foxes.get(h);
-
-        if(!fox || fox->dead || fox->child) continue;
-        if(fox->restTimer>0.0f || fox->escapeTimer>0.0f) continue;
-        if(fox->reproductive_urge<=fox->REPRODUCTION_THRESHOLD) continue;
-
-        auto* female = foxes.getFemale(h);
-        if(female && female->pregnant) continue;
-
+        Animal* fox = foxes.get(h);
+        if(!fox || fox->dead) continue;
         int hash = spatialHash(fox->transform.position);
         if(hash<0) continue;
-
-        EntityType type = foxes.getMale(h)?EntityType::MaleWolf:EntityType::FemaleWolf;
-        glm::vec4 data(fox->transform.position, static_cast<int>(type));
-
-        //Insert available fox mating partners
+        bool male = foxes.getMale(h)!=nullptr;
+        EntityType type = male?EntityType::MaleWolf:EntityType::FemaleWolf;
+        glm::vec4 data(fox->transform.position,static_cast<int>(type));
+        //Rabbits should be able to detect all living foxes
+        spatialMap[hash].push_back({data,i});
+        //Only available foxes should be considered for mating
+        if(fox->child || fox->restTimer>0.0f || fox->escapeTimer>0.0f || fox->reproductive_urge<=fox->REPRODUCTION_THRESHOLD) continue;
+        auto* female = foxes.getFemale(h);
+        if(female && female->pregnant) continue;
         preySpatialMap[hash].push_back({data,i});
     }
 }

@@ -215,6 +215,47 @@ struct Animal{
         *modelMatrix = glm::translate(glm::mat4(1.0f), transform.position) * glm::mat4_cast(transform.orientation) * glm::scale(glm::mat4(1.0f), transform.scale);
         return true;
     }
+
+    bool fleeFromPredator(glm::vec3 predatorPos, float deltaTime, const std::vector<float>& noiseMap, const std::string& runAnim, const std::string& idleAnim){
+        //Calculate the direction away from the predator
+        glm::vec3 dir = transform.position - predatorPos;
+        dir.y = 0.0f;
+
+        //Handle overlapping positions
+        if(glm::dot(dir,dir)<1e-6f){
+            float theta = randomFloat(0.0f, 6.2831853f);
+            dir = glm::vec3(std::cos(theta),0.0f,std::sin(theta));
+        }else{
+            dir = glm::normalize(dir);
+        }
+
+        //Cancel any ongoing rest
+        restTimer = 0.0f;
+        escapeTimer = 3.0f;
+        stateTimer = 0.0f;
+
+        //Try alternative directions if terrain blocks the escape
+        const float angles[] = {0.0f,30.0f,-30.0f,60.0f,-60.0f,90.0f,-90.0f};
+
+        for(float angle:angles){
+            float theta = glm::radians(angle);
+
+            glm::vec3 newDir = glm::vec3(dir.x*std::cos(theta)-dir.z*std::sin(theta),0.0f,dir.x*std::sin(theta)+dir.z*std::cos(theta));
+
+            if(move(newDir,deltaTime,noiseMap)){
+                moveDir = newDir;
+                STATE = 1;
+                animator->crossFade(runAnim);
+                return true;
+            }
+        }
+
+        //Unable to escape in any safe direction
+        moveDir = dir;
+        STATE = 0;
+        animator->crossFade(idleAnim);
+        return false;
+    }
 };
 struct MaleRabbit : public Animal{
 
@@ -279,22 +320,66 @@ struct MaleRabbit : public Animal{
         }
         triedMating = false;
         matedSuccessfully = false;
-        if(restTimer > 0.0f){
-            restTimer -= deltaTime;
-            return {0, 0};
-        }
-        if(escapeTimer > 0.0f){
-            escapeTimer -=deltaTime;
+        //Perform the perception search once
+        PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets, noiseMap);
 
-            if(!move(moveDir, deltaTime, noiseMap)){
-                wander(1.5f, run,1);
+        //Check for predators
+        if(res.foundMaleWolf || res.foundFemaleWolf){
+            bool femaleCloser = res.foundFemaleWolf && (!res.foundMaleWolf || res.closestFemaleWolfDistSq < res.closestMaleWolfDistSq);
+            glm::vec3 predatorPos = femaleCloser?res.closestFemaleWolfPos:res.closestMaleWolfPos;
+
+            //Run away from the closest predator
+            fleeFromPredator(predatorPos,deltaTime,noiseMap,run,idle);
+            return {0,0};
+        }
+
+        //Continue escaping even after losing sight of the predator
+        if(escapeTimer > 0.0f){
+            escapeTimer -= deltaTime;
+
+            if(!move(moveDir,deltaTime,noiseMap)){
+                wander(1.5f,run,1);
+            }else{
+                STATE = 1;
+                animator->crossFade(run);
             }
 
             return {0,0};
         }
-        stateTimer -= deltaTime;//Update the timer
-        //Perform the perception search once
-        PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets, noiseMap);
+
+        //Rest after performing an activity
+        if(restTimer > 0.0f){
+            restTimer -= deltaTime;
+            return {0,0};
+        }
+
+        //Update the timer
+        stateTimer -= deltaTime;
+
+        //Check for predators
+        if(res.foundMaleWolf || res.foundFemaleWolf){
+            glm::vec3 rel_pos;
+            if(res.closestFemaleWolfDistSq < res.closestMaleWolfDistSq){
+                rel_pos = res.closestFemaleWolfPos - transform.position;
+            }else{
+                rel_pos = res.closestMaleWolfPos - transform.position;
+            }
+            glm::vec3 dir = randomVector();
+            rel_pos.y=0;
+            dir.y=0;
+            if(glm::dot(rel_pos,dir)>0) dir = -dir;
+            //Run away from the fox
+            moveDir = dir;
+            STATE = 1;
+            escapeTimer = randomFloat(2,4);
+            animator->crossFade("Armature.001|Armature.001|Run");
+            if(!move(moveDir, deltaTime, noiseMap)){
+                STATE = 0;
+                stateTimer = 0.1f;
+                animator->crossFade("Armature.001|Armature.001|Idle");
+            }
+            return {0,0};
+        }
 
         //Make decision on what you want to do
         if(hunger>HUNGER_THRESHOLD){
@@ -512,22 +597,42 @@ struct FemaleRabbit : public Animal{
         }
         triedMating = false;
         matedSuccessfully = false;
-        if(restTimer > 0.0f){
-            restTimer -= deltaTime;
-            return {0, 0};
-        }
-        if(escapeTimer > 0.0f){
-            escapeTimer -=deltaTime;
 
-            if(!move(moveDir, deltaTime, noiseMap)){
-                wander(1.5f, run,1);
+        //Perform the perception search once
+        PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets, noiseMap);
+
+        //Check for predators
+        if(res.foundMaleWolf || res.foundFemaleWolf){
+            bool femaleCloser = res.foundFemaleWolf && (!res.foundMaleWolf || res.closestFemaleWolfDistSq < res.closestMaleWolfDistSq);
+            glm::vec3 predatorPos = femaleCloser?res.closestFemaleWolfPos:res.closestMaleWolfPos;
+
+            //Run away from the closest predator
+            fleeFromPredator(predatorPos,deltaTime,noiseMap,run,idle);
+            return {0,0};
+        }
+
+        //Continue escaping even after losing sight of the predator
+        if(escapeTimer > 0.0f){
+            escapeTimer -= deltaTime;
+
+            if(!move(moveDir,deltaTime,noiseMap)){
+                wander(1.5f,run,1);
+            }else{
+                STATE = 1;
+                animator->crossFade(run);
             }
 
             return {0,0};
         }
-        stateTimer -= deltaTime;//Update the timer
-        //Perform the perception search once
-        PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets, noiseMap);
+
+        //Rest after performing an activity
+        if(restTimer > 0.0f){
+            restTimer -= deltaTime;
+            return {0,0};
+        }
+
+        //Update the timer
+        stateTimer -= deltaTime;
 
         //Make decision on what you want to do
         if(hunger>HUNGER_THRESHOLD){
