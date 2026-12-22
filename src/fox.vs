@@ -5,8 +5,8 @@ layout (location = 1) in vec3 aNormal;
 layout (location = 2) in uint aMaterial;
 layout(location = 3) in ivec4 aBoneIDs;
 layout(location = 4) in vec4 aWeights;
-layout (location = 5) in int aMaleIndex;
-layout (location = 6) in int aFemaleIndex;
+layout (location = 5) in int aInstanceIndex;
+layout (location = 6) in int aGender;
 
 uniform mat4 view;
 uniform mat4 projection;
@@ -18,17 +18,16 @@ layout(std430, binding = 3) readonly buffer ModelBuffer{
 };
 
 uniform int bonesPerInstance;
-uniform int isMale;
 
 flat out uint material;
 flat out int gender;
 
 void main(){
-    gender = isMale;
+    gender = aGender;
     vec4 skinnedPos = vec4(0.0f);
     float totalWeight = 0.0f;
 
-    int instanceID = isMale==1?aMaleIndex:aFemaleIndex;
+    int instanceID = aInstanceIndex;
 
     for(int i=0; i<4; i++){
         int id = aBoneIDs[i];

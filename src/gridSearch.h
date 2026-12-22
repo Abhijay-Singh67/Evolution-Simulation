@@ -12,9 +12,10 @@
 //Different types of entities in the world
 enum class EntityType : int {
     Carrot = 0,
-    Wolf = 1,
-    MaleRabbit = 2,
-    FemaleRabbit = 3
+    MaleWolf = 1,
+    FemaleWolf = 2,
+    MaleRabbit = 3,
+    FemaleRabbit = 4
 };
 
 struct GridOffset {
@@ -52,24 +53,29 @@ struct PerceptionResult {
     float closestCarrotDistSq = FLT_MAX;
     int closestCarrotLocID = -1;
 
-    bool foundWolf = false;
-    glm::vec3 closestWolfPos = glm::vec3(0.0f);
-    float closestWolfDistSq = FLT_MAX;
-    int closestWolfLocID = -1;
+    bool foundMaleWolf = false;
+    glm::vec3 closestMaleWolfPos = glm::vec3(0.0f);
+    float closestMaleWolfDistSq = FLT_MAX;
+    int closestMaleWolfLocID = -1;
+
+    bool foundFemaleWolf = false;
+    glm::vec3 closestFemaleWolfPos = glm::vec3(0.0f);
+    float closestFemaleWolfDistSq = FLT_MAX;
+    int closestFemaleWolfLocID = -1;
 
     bool foundWater = false;
     glm::vec3 closestWaterPos = glm::vec3(0.0f);
     float closestWaterDistSq = FLT_MAX;
 
-    bool foundMale = false;
-    glm::vec3 closestMalePos = glm::vec3(0.0f);
-    float closestMaleDistSq = FLT_MAX;
-    int closestMaleLocID = -1;
+    bool foundMaleRabbit = false;
+    glm::vec3 closestMaleRabbitPos = glm::vec3(0.0f);
+    float closestMaleRabbitDistSq = FLT_MAX;
+    int closestMaleRabbitLocID = -1;
 
-    bool foundFemale = false;
-    glm::vec3 closestFemalePos = glm::vec3(0.0f);
-    float closestFemaleDistSq = FLT_MAX;
-    int closestFemaleLocID = -1;
+    bool foundFemaleRabbit = false;
+    glm::vec3 closestFemaleRabbitPos = glm::vec3(0.0f);
+    float closestFemaleRabbitDistSq = FLT_MAX;
+    int closestFemaleRabbitLocID = -1;
 };
 
 inline PerceptionResult perceptionSearch(
@@ -178,27 +184,33 @@ inline PerceptionResult perceptionSearch(
                 result.closestCarrotLocID = locID;
             }
             //Check if we found a closer male rabbit
-            if(type == EntityType::MaleRabbit && result.closestMaleDistSq){
-                result.foundMale = true;
-                result.closestMalePos = targetPos;
-                result.closestMaleDistSq = distSq;
-                result.closestMaleLocID = locID;
+            else if(type == EntityType::MaleRabbit && result.closestMaleRabbitDistSq){
+                result.foundMaleRabbit = true;
+                result.closestMaleRabbitPos = targetPos;
+                result.closestMaleRabbitDistSq = distSq;
+                result.closestMaleRabbitLocID = locID;
             }
             //Check if we found a closer female rabbit
-            if(type == EntityType::FemaleRabbit && result.closestFemaleDistSq){
-                result.foundFemale = true;
-                result.closestFemalePos = targetPos;
-                result.closestFemaleDistSq = distSq;
-                result.closestFemaleLocID = locID;
+            else if(type == EntityType::FemaleRabbit && result.closestFemaleRabbitDistSq){
+                result.foundFemaleRabbit = true;
+                result.closestFemaleRabbitPos = targetPos;
+                result.closestFemaleRabbitDistSq = distSq;
+                result.closestFemaleRabbitLocID = locID;
             }
-            //Check if we found a closer wolf
-            else if(type == EntityType::Wolf &&
-                    distSq < result.closestWolfDistSq){
+            //Check if we found a closer Male wolf
+            else if(type == EntityType::MaleWolf && distSq < result.closestMaleWolfDistSq){
 
-                result.foundWolf = true;
-                result.closestWolfPos = targetPos;
-                result.closestWolfDistSq = distSq;
-                result.closestWolfLocID = locID;
+                result.foundMaleWolf = true;
+                result.closestMaleWolfPos = targetPos;
+                result.closestMaleWolfDistSq = distSq;
+                result.closestMaleWolfLocID = locID;
+            }
+            //Check if we found a closer Female wolf
+            else if(type == EntityType::FemaleWolf && distSq < result.closestFemaleWolfDistSq){
+                result.foundFemaleWolf = true;
+                result.closestFemaleWolfPos = targetPos;
+                result.closestFemaleWolfDistSq = distSq;
+                result.closestFemaleWolfLocID = locID;
             }
         }
     }

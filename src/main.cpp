@@ -18,6 +18,7 @@
 #include "skeletalAnimation.h"
 #include <omp.h>
 #include "animalKingdom.h"
+#include "speciesManager.h"
 #include "randomPool.h"
 #include "gridSearch.h"
 #include<unordered_set>
@@ -61,53 +62,106 @@ float PERSISTENCE = 0.5;
 float AMPLITUDE = 6.5f;
 int WORLDSEED = 42;
 
-//Spatial Map
-std::unordered_map<int,std::vector<std::pair<glm::vec4,int>>> spatialMap;
+using RabbitManager = SpeciesManager<MaleRabbit, FemaleRabbit>;
+using FoxManager = SpeciesManager<MaleFox, FemaleFox>;
 
-void computeSpatialMap(const std::vector<glm::vec4>& carrotInstanceData, const std::vector<MaleRabbit>& maleRabbits, const std::vector<FemaleRabbit>& femaleRabbits){
+//Spatial Maps
+using SpatialMap = std::unordered_map<int,std::vector<std::pair<glm::vec4,int>>>;
+SpatialMap spatialMap;
+SpatialMap preySpatialMap;
+
+void computeSpatialMap(const std::vector<glm::vec4>& carrotInstanceData, RabbitManager& rabbits, FoxManager& foxes){
     spatialMap.clear();
+    preySpatialMap.clear();
+
     //Carrots
-    for(unsigned int i=0; i<carrotInstanceData.size(); i++){
-        glm::vec3 pos = glm::vec3(carrotInstanceData[i]);
-        spatialMap[spatialHash(pos)].push_back({glm::vec4(pos,static_cast<int>(EntityType::Carrot)),carrotInstanceData[i].w});
+    for(const auto& carrot:carrotInstanceData){
+        glm::vec3 pos = glm::vec3(carrot);
+        int hash = spatialHash(pos);
+        if(hash<0) continue;
+        spatialMap[hash].push_back({glm::vec4(pos,static_cast<int>(EntityType::Carrot)),static_cast<int>(carrot.w)});
+        preySpatialMap[hash].push_back({glm::vec4(pos,static_cast<int>(EntityType::Carrot)),static_cast<int>(carrot.w)});
     }
-    for(unsigned int i=0; i<maleRabbits.size(); i++){
-        const auto& male = maleRabbits[i];
-        if(male.restTimer > 0.0f || male.escapeTimer > 0.0f || male.reproductive_urge <= male.REPRODUCTION_THRESHOLD) continue;
-        glm::vec3 pos = male.transform.position;
-        spatialMap[spatialHash(pos)].push_back({glm::vec4(pos,static_cast<int>(EntityType::MaleRabbit)), i});
+
+    //Rabbits
+    for(int i:rabbits.indices()){
+        AnimalHandle h = rabbits.handle(i);
+        auto* rabbit = rabbits.get(h);
+        if(!rabbit || rabbit->dead) continue;
+
+        int hash = spatialHash(rabbit->transform.position);
+        if(hash<0) continue;
+        bool male = rabbits.getMale(h)!=nullptr;
+        EntityType type = male?EntityType::MaleRabbit:EntityType::FemaleRabbit;
+
+        //Foxes should be able to find all living rabbits
+        glm::vec4 data(rabbit->transform.position, static_cast<int>(type));
+        preySpatialMap[hash].push_back({data,i});
+
+        //Rabbit mating searches should only find available partners
+        if(rabbit->child || rabbit->restTimer>0.0f || rabbit->escapeTimer>0.0f || rabbit->reproductive_urge<=rabbit->REPRODUCTION_THRESHOLD) continue;
+        auto* female = rabbits.getFemale(h);
+        if(female && female->pregnant) continue;
+        spatialMap[hash].push_back({data,i});
     }
-    for(unsigned int i=0; i<femaleRabbits.size(); i++){
-        const auto& female = femaleRabbits[i];
-        if(female.pregnant || female.restTimer > 0.0f || female.escapeTimer > 0.0f || female.reproductive_urge <= female.REPRODUCTION_THRESHOLD) continue;
-        glm::vec3 pos = female.transform.position;
-        spatialMap[spatialHash(pos)].push_back({glm::vec4(pos,static_cast<int>(EntityType::FemaleRabbit)), i});
+
+    //Foxes
+    for(int i:foxes.indices()){
+        AnimalHandle h = foxes.handle(i);
+        auto* fox = foxes.get(h);
+
+        if(!fox || fox->dead || fox->child) continue;
+        if(fox->restTimer>0.0f || fox->escapeTimer>0.0f) continue;
+        if(fox->reproductive_urge<=fox->REPRODUCTION_THRESHOLD) continue;
+
+        auto* female = foxes.getFemale(h);
+        if(female && female->pregnant) continue;
+
+        int hash = spatialHash(fox->transform.position);
+        if(hash<0) continue;
+
+        EntityType type = foxes.getMale(h)?EntityType::MaleWolf:EntityType::FemaleWolf;
+        glm::vec4 data(fox->transform.position, static_cast<int>(type));
+
+        //Insert available fox mating partners
+        preySpatialMap[hash].push_back({data,i});
     }
 }
 
-bool tryMating(MaleRabbit& male, FemaleRabbit& female){
+bool tryMating(const Animal& male, const Animal& female){
     float alpha = 0.5f;
     float attraction = (male.attractiveness*female.attractiveness)/100.0f;
     float hm = std::max(0.0f, male.hunger)/male.HUNGER_THRESHOLD;
     float hf = std::max(0.0f, female.hunger)/female.HUNGER_THRESHOLD;
-    float fitness = std::exp(-alpha * (hm*hm + hf*hf));
-    float probability = attraction * fitness;
-    return randomFloat(0,1) < probability;
+    float fitness = std::exp(-alpha*(hm*hm + hf*hf));
+    float probability = attraction*fitness;
+    return randomFloat(0,1)<probability;
 }
 
-bool resolveMating(MaleRabbit& male, FemaleRabbit& female, int maleIndex, int femaleIndex){
-    if(female.pregnant) return false;
-    if(male.restTimer > 0.0f || female.restTimer > 0.0f) return false;
-    if(male.escapeTimer > 0.0f || female.escapeTimer > 0.0f) return false;
+template<typename Male, typename Female>
+bool resolveMating(Male& male, Female& female, AnimalHandle maleHandle, AnimalHandle femaleHandle){
+    if(maleHandle.species!=femaleHandle.species) return false;
+    if(male.dead || female.dead || male.child || female.child || female.pregnant) return false;
 
-    if(male.reproductive_urge <= male.REPRODUCTION_THRESHOLD || female.reproductive_urge <= female.REPRODUCTION_THRESHOLD) return false;
+    if(male.restTimer>0.0f || female.restTimer>0.0f) return false;
+    if(male.escapeTimer>0.0f || female.escapeTimer>0.0f) return false;
+
+    if(male.reproductive_urge<=male.REPRODUCTION_THRESHOLD || female.reproductive_urge<=female.REPRODUCTION_THRESHOLD) return false;
+
+    //Check Actual Distance
     glm::vec3 diff = male.transform.position - female.transform.position;
-    diff.y=0;
-    if(glm::dot(diff,diff) > 0.25f) return false;
-    if(!tryMating(male, female)) return false;
+    diff.y = 0;
+    if(glm::dot(diff,diff)>0.25f) return false;
 
-    male.matePartnerID = femaleIndex;
-    female.matePartnerID = maleIndex;
+    //Determine whether mating was successful
+    if(!tryMating(male,female)) return false;
+
+    //Store Mate Handles
+    male.matePartner = femaleHandle;
+    female.matePartner = maleHandle;
+
+    //Store the Father's Genes
+    female.fatherGenes = {male.speed, male.eyesight, male.attractiveness, male.gestation_period};
 
     male.triedMating = true;
     female.triedMating = true;
@@ -115,35 +169,97 @@ bool resolveMating(MaleRabbit& male, FemaleRabbit& female, int maleIndex, int fe
     male.matedSuccessfully = true;
     female.matedSuccessfully = true;
 
-    //Stop both rabbits against further mating attempts this frame
+    //Prevent further attempts in the same frame
     male.restTimer = 1.5f;
     female.restTimer = 1.5f;
 
     male.STATE = 0;
     female.STATE = 0;
 
+    //Initialize Pregnancy
     female.pregnant = true;
     female.pregnancyTimer = female.gestation_period;
 
     return true;
 }
 
+template<typename Manager>
+void resolveMatingEvents(Manager& animals, const std::vector<MatingEvent>& matingEvents){
+    std::set<std::pair<int,int>> attemptedPairs;
 
-float inheritedTraitValue(float fatherGene, float motherGene, float gestation, float minValue, float maxValue){
-    float g = std::clamp((gestation - 3.0f) / 5.0f,0.0f, 1.0f);
-    float D = 0.8f + 0.4f * g;
-    std::normal_distribution<float> mutation(0.0f, 0.05f);
-    float inherited =(fatherGene + motherGene) * 0.5f;
-    return std::clamp(inherited * D * (1.0f + mutation(gen)),minValue,maxValue);
+    for(const auto& event:matingEvents){
+        auto* male = animals.getMale(event.male);
+        auto* female = animals.getFemale(event.female);
+
+        if(!male || !female) continue;
+
+        //Prevent repeated attempts between the same pair
+        if(!attemptedPairs.emplace(event.male.index,event.female.index).second) continue;
+
+        resolveMating(*male,*female,event.male,event.female);
+    }
 }
 
-float inheritGestation(float fatherGene, float motherGene){
+template<typename Manager>
+void resolveBirthEvents(Manager& animals, const std::vector<BirthEvent>& birthEvents, const std::vector<float>& noiseMap, const ReproductionConfig& config){
+    for(const auto& b:birthEvents){
+        auto* mother = animals.getFemale(b.mother);
+
+        if(!mother || mother->dead) continue;
+
+        int childrenBorn = 0;
+
+        for(int i=0; i<b.numChildren; i++){
+            if(!animals.hasFree()) break;
+
+            //Spawn the Child near its Mother
+            glm::vec3 p = mother->transform.position;
+            glm::vec3 offset(randomFloat(-0.5f,0.5f), 0.0f, randomFloat(-0.5f,0.5f));
+
+            if(validPosition(p+offset, noiseMap)) p += offset;
+
+            //Determine Gender and Scale
+            bool male = randomFloat(0,1)>0.5f;
+            float scale = randomFloat(config.minChildScale,config.maxChildScale);
+
+            //Create the Child
+            AnimalHandle h = animals.spawn(male,p,scale,config.idleAnim);
+            auto* child = animals.get(h);
+            if(!child) break;
+
+            //Inherit Genes
+            child->speed = inheritedTraitValue(b.fatherGenes.speed,mother->speed,mother->gestation_period,config.minSpeed,config.maxSpeed,config);
+            child->eyesight = inheritedTraitValue(b.fatherGenes.eyesight,mother->eyesight,mother->gestation_period,config.minEyesight,config.maxEyesight,config);
+            child->attractiveness = inheritedTraitValue(b.fatherGenes.attractiveness,mother->attractiveness,mother->gestation_period,0.0f,10.0f,config);
+            child->gestation_period = inheritGestation(b.fatherGenes.gestation_period,mother->gestation_period,config);
+
+            //Initialize Child State
+            child->reproductive_urge = 0.0f;
+            child->child = true;
+            child->childTimer = randomFloat(config.minChildTime,config.maxChildTime);
+
+            childrenBorn++;
+        }
+
+        std::cout<<(b.mother.species==Species::Rabbit?"Rabbit ":"Fox ")<<mother->locID<<" gave birth to "<<childrenBorn<<" children.\n";
+    }
+}
+
+
+float inheritedTraitValue(float fatherGene, float motherGene, float gestation, float minValue, float maxValue, const ReproductionConfig& config){
+    float g = std::clamp((gestation-config.minGestation)/(config.maxGestation-config.minGestation), 0.0f, 1.0f);
+    float D = 0.8f + 0.4f*g;
+
+    std::normal_distribution<float> mutation(0.0f, 0.05f);
+    float inherited = (fatherGene + motherGene)*0.5f;
+
+    return std::clamp(inherited*D*(1.0f + mutation(gen)), minValue, maxValue);
+}
+
+float inheritGestation(float fatherGene, float motherGene, const ReproductionConfig& config){
     std::normal_distribution<float> mutation(0.0f, 0.5f);
 
-    return std::clamp(
-        (fatherGene + motherGene) * 0.5f + mutation(gen),
-        3.0f, 8.0f
-    );
+    return std::clamp((fatherGene + motherGene)*0.5f + mutation(gen), config.minGestation, config.maxGestation);
 }
 
 int main() {
@@ -343,99 +459,17 @@ int main() {
     );
 
     //Make multiple Rabbits
-    int MAX_RABBIT_COUNT = (int)spawnPoints.size();
-    int RABBIT_COUNT = 100; //Initial Rabbit Population
-    //For safety we clamp RABBIT_COUNT to MAX_RABBIT_COUNT
-    RABBIT_COUNT = std::min(RABBIT_COUNT, MAX_RABBIT_COUNT);
-    const int BONE_COUNT = rabbitAnimation.skeleton->skeleton.boneMap.size();
-    //Add different animators for all rabbits
-    std::vector<Animator> rabbitAnimators;
-    rabbitAnimators.reserve(MAX_RABBIT_COUNT);
-    
-    //Add male rabbit structs
-    std::vector<MaleRabbit> maleRabbits;
-    maleRabbits.reserve(RABBIT_COUNT/2);
-    //Add female rabbit structs
-    std::vector<FemaleRabbit> femaleRabbits;
-    femaleRabbits.reserve(RABBIT_COUNT - RABBIT_COUNT/2);
+    int MAX_RABBIT_COUNT = static_cast<int>(spawnPoints.size());
+    int INITIAL_RABBIT_COUNT = std::min(100, MAX_RABBIT_COUNT);
+    RabbitManager rabbits(Species::Rabbit, rabbitMesh, rabbitAnimation, MAX_RABBIT_COUNT, 0, 1);
 
-    //Make an entity SSBO index map
-    //This puts the index of the SSBO data at the instance location in the vector
-    std::vector<int> maleIndexMap;
-    std::vector<int> femaleIndexMap;
-    maleIndexMap.reserve(RABBIT_COUNT/2);
-    femaleIndexMap.reserve(RABBIT_COUNT- RABBIT_COUNT/2);
-    //Make the random position pool for the rabbits
-    RandomIdPool rabbitPool = RandomIdPool(spawnPoints.size());
-    std::vector<int> locIDs;
-    locIDs.reserve(RABBIT_COUNT);
-
-    //Make the bone matrices for all rabbits
-    std::vector<glm::mat4> allBoneMatrices(MAX_RABBIT_COUNT * BONE_COUNT, glm::mat4(1.0f));
-    //Add different model matrices for all rabbits
-    std::vector<glm::mat4> allModelMatrices(MAX_RABBIT_COUNT, glm::mat4(1.0f));
-    
-    //Put all the initial model matrices and animators in their vectors
-    for(unsigned int i=0; i<RABBIT_COUNT/2; i++){
-        int locID = rabbitPool.acquire(gen);
-        locIDs.push_back(locID);
-        glm::vec3 p = glm::vec3(spawnPoints[locID].x, 0, spawnPoints[locID].y);
-        glm::mat4 T = glm::translate(glm::mat4(1.0f), p);
-        glm::mat4 S = glm::scale(glm::mat4(1.0f), glm::vec3(0.003f));
-        allModelMatrices[i] = (T * S);
-        rabbitAnimators.emplace_back(rabbitAnimation);
-        rabbitAnimators.back().play("Armature.001|Armature.001|Idle");
-        maleIndexMap.push_back(i);
+    //Choose unique positions for the initial rabbit population
+    RandomIdPool rabbitSpawnPool(spawnPoints.size());
+    for(int i=0; i<INITIAL_RABBIT_COUNT; i++){
+        int locID = rabbitSpawnPool.acquire(gen);
+        glm::vec3 p(spawnPoints[locID].x, 0, spawnPoints[locID].y);
+        rabbits.spawn(i<INITIAL_RABBIT_COUNT/2, p, 0.003f, "Armature.001|Armature.001|Idle");
     }
-    for(unsigned int i=0; i<RABBIT_COUNT - RABBIT_COUNT/2; i++){
-        int locID = rabbitPool.acquire(gen);
-        locIDs.push_back(locID);
-        glm::vec3 p = glm::vec3(spawnPoints[locID].x, 0, spawnPoints[locID].y);
-        glm::mat4 T = glm::translate(glm::mat4(1.0f), p);
-        glm::mat4 S = glm::scale(glm::mat4(1.0f), glm::vec3(0.003f));
-        allModelMatrices[i+(RABBIT_COUNT/2)] = T * S;
-        rabbitAnimators.emplace_back(rabbitAnimation);
-        rabbitAnimators.back().play("Armature.001|Armature.001|Idle");
-        femaleIndexMap.push_back(i+(RABBIT_COUNT/2));
-    }
-    //Setup the Rabbit Structs
-    for(const unsigned int i : maleIndexMap){
-        maleRabbits.emplace_back(&rabbitMesh, &rabbitAnimators[i], &allModelMatrices[i]);
-        maleRabbits.back().locID = locIDs[i];
-    }
-
-    for(const unsigned int i : femaleIndexMap){
-        femaleRabbits.emplace_back(&rabbitMesh, &rabbitAnimators[i], &allModelMatrices[i]);
-        femaleRabbits.back().locID = locIDs[i];
-    }
-    //Setup the SSBOs
-    unsigned int boneSSBO;
-    glGenBuffers(1, &boneSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, boneSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, allBoneMatrices.size()*sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, boneSSBO);
-    unsigned int modelSSBO;
-    glGenBuffers(1, &modelSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, modelSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, allModelMatrices.size()*sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, modelSSBO);
-    //Setup the entity index maps
-    glBindVertexArray(rabbitMesh.vao);
-    unsigned int maleMap;
-    glGenBuffers(1, &maleMap);
-    glBindBuffer(GL_ARRAY_BUFFER, maleMap);
-    glBufferData(GL_ARRAY_BUFFER, maleIndexMap.size()*sizeof(int), maleIndexMap.data(), GL_DYNAMIC_DRAW);
-    glVertexAttribIPointer(5, 1, GL_INT, sizeof(int), (void*)0);
-    glEnableVertexAttribArray(5);
-    glVertexAttribDivisor(5, 1);
-    unsigned int femaleMap;
-    glGenBuffers(1, &femaleMap);
-    glBindBuffer(GL_ARRAY_BUFFER, femaleMap);
-    glBufferData(GL_ARRAY_BUFFER, femaleIndexMap.size()*sizeof(int), femaleIndexMap.data(), GL_DYNAMIC_DRAW);
-    glVertexAttribIPointer(6, 1, GL_INT, sizeof(int), (void*)0);
-    glEnableVertexAttribArray(6);
-    glVertexAttribDivisor(6, 1);
-    glBindVertexArray(0);
 
     //Load the Foxes
     std::vector<glm::vec3> foxVertices;
@@ -468,72 +502,18 @@ int main() {
     // Bone weights
     glVertexAttribPointer(4,4,GL_FLOAT,GL_FALSE,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, weights));
     glEnableVertexAttribArray(4);
+
     //Make multiple Foxes
-    int MAX_FOX_COUNT = (int)spawnPoints.size();
-    int FOX_COUNT = 25; //Initial Fox Population
-    //For safety we clamp the fox population at the maxfoxpopulation
-    FOX_COUNT = std::min(FOX_COUNT, MAX_FOX_COUNT);
-    const int FOX_BONE_COUNT = foxAnimation.skeleton->skeleton.boneMap.size();
-    //Add different animators for all foxes
-    std::vector<Animator> foxAnimators;
-    foxAnimators.reserve(MAX_FOX_COUNT);
-    //Make an entity SSBO index map
-    //This puts the index of the SSBO data at the instance location in the vector
-    std::vector<int> maleFoxIndexMap;
-    std::vector<int> femaleFoxIndexMap;
-    maleFoxIndexMap.reserve(FOX_COUNT/2);
-    femaleFoxIndexMap.reserve(FOX_COUNT- FOX_COUNT/2);
-    //Make the random position pool for the foxes
-    RandomIdPool foxPool = RandomIdPool(spawnPoints.size());
-    std::vector<int> foxLocIDs;
-    foxLocIDs.reserve(FOX_COUNT);
-
-    //Make the bone matrices for all foxes
-    std::vector<glm::mat4> allFoxBoneMatrices(MAX_FOX_COUNT * FOX_BONE_COUNT, glm::mat4(1.0f));
-    //Add different model matrices for all foxes
-    std::vector<glm::mat4> allFoxModelMatrices(MAX_FOX_COUNT, glm::mat4(1.0f));
-
-    //Put all the initial model matrices and animators in their vectors
-    for(unsigned int i=0; i<FOX_COUNT; i++){
-        int locID = foxPool.acquire(gen);
-        foxLocIDs.push_back(locID);
-        glm::vec3 p = glm::vec3(spawnPoints[locID].x, 0, spawnPoints[locID].y);
-        glm::mat4 T = glm::translate(glm::mat4(1.0f), p);
-        glm::mat4 S = glm::scale(glm::mat4(1.0f), glm::vec3(1.0f));
-        allFoxModelMatrices[i] = (T * S);
-        foxAnimators.emplace_back(foxAnimation);
-        foxAnimators.back().play("Fox_idle");
-        maleFoxIndexMap.push_back(i);
+    int MAX_FOX_COUNT = static_cast<int>(spawnPoints.size());
+    int INITIAL_FOX_COUNT = std::min(5, MAX_FOX_COUNT);
+    FoxManager foxes(Species::Fox, foxMesh, foxAnimation, MAX_FOX_COUNT, 2, 3);
+    //Choose unique positions for the initial fox population
+    RandomIdPool foxSpawnPool(spawnPoints.size());
+    for(int i=0; i<INITIAL_FOX_COUNT; i++){
+        int locID = foxSpawnPool.acquire(gen);
+        glm::vec3 p(spawnPoints[locID].x, 0, spawnPoints[locID].y);
+        foxes.spawn(i<INITIAL_FOX_COUNT/2, p, 1.0f, "Fox_idle");
     }
-
-    //Setup the SSBOs
-    unsigned int foxBoneSSBO;
-    glGenBuffers(1, &foxBoneSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, foxBoneSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, allFoxBoneMatrices.size()*sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, foxBoneSSBO);
-    unsigned int foxModelSSBO;
-    glGenBuffers(1, &foxModelSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, foxModelSSBO);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, allFoxModelMatrices.size()*sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, foxModelSSBO);
-    //Setup the entity index maps
-    glBindVertexArray(foxMesh.vao);
-    unsigned int maleFoxMap;
-    glGenBuffers(1, &maleFoxMap);
-    glBindBuffer(GL_ARRAY_BUFFER, maleFoxMap);
-    glBufferData(GL_ARRAY_BUFFER, maleFoxIndexMap.size()*sizeof(int), maleFoxIndexMap.data(), GL_DYNAMIC_DRAW);
-    glVertexAttribIPointer(5, 1, GL_INT, sizeof(int), (void*)0);
-    glEnableVertexAttribArray(5);
-    glVertexAttribDivisor(5, 1);
-    unsigned int femaleFoxMap;
-    glGenBuffers(1, &femaleFoxMap);
-    glBindBuffer(GL_ARRAY_BUFFER, femaleFoxMap);
-    glBufferData(GL_ARRAY_BUFFER, femaleFoxIndexMap.size()*sizeof(int), femaleFoxIndexMap.data(), GL_DYNAMIC_DRAW);
-    glVertexAttribIPointer(6, 1, GL_INT, sizeof(int), (void*)0);
-    glEnableVertexAttribArray(6);
-    glVertexAttribDivisor(6, 1);
-    glBindVertexArray(0);
 
     //Spawn and distribute Carrots
     //Make the carrots
@@ -555,7 +535,7 @@ int main() {
     //We reuse the rabbit spawning points
     //Allocate random carrot location pool
     RandomIdPool carrotPool(spawnPoints.size());
-    int numCarrots = RABBIT_COUNT;//Always maintain number of carrots equivalent to the number of rabbits
+    int numCarrots = rabbits.size();//Always maintain number of carrots equivalent to the number of rabbits
     numCarrots = std::min(numCarrots, (int)spawnPoints.size());//For safety always clamp the carrots by number of available locations
     std::vector<glm::vec4> carrotInstanceData;
     carrotInstanceData.reserve(MAX_RABBIT_COUNT);
@@ -583,10 +563,6 @@ int main() {
     //Making the circular offsets for hash lookup
     auto circularOffsets = buildCircularOffsets(static_cast<int>(std::ceil(12.0f + 1.41421356237f))); // ceil(8.5f)
     
-    //Queue to handle mating events
-    std::vector<MatingEvent> matingEvents;
-    //Queue to handle Birth events
-    std::vector<BirthEvent> birthEvents;
     //For deltatime calculations
     lastFrame = static_cast<float>(glfwGetTime());
     while(!glfwWindowShouldClose(window)){
@@ -602,7 +578,7 @@ int main() {
         glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
 
         //Compute the spatial Map for this pass
-        computeSpatialMap(carrotInstanceData, maleRabbits, femaleRabbits);
+        computeSpatialMap(carrotInstanceData, rabbits, foxes);
 
         //Issue the Draw Calls
         shader.use();
@@ -620,61 +596,20 @@ int main() {
         glDrawElementsInstanced(GL_TRIANGLES, tree.indices.size(), GL_UNSIGNED_INT, (void*)0, points.size());
         glBindVertexArray(0);
 
+        //Draw all Rabbits
         rabbitShader.use();
         rabbitShader.setMat4("projection", projection);
         rabbitShader.setMat4("view", camera.GetViewMatrix());
-        rabbitShader.setInt("bonesPerInstance", BONE_COUNT);
+        rabbitShader.setInt("bonesPerInstance", rabbits.boneCount());
         rabbitShader.setMat4("globalMeshTransform", rabbitAnimation.skeleton->meshGlobalTransform);
+        rabbits.draw(deltaTime);
 
-        //Setup the final matrices based on the state of the animators
-        #pragma omp parallel for
-        for (int i = 0; i < RABBIT_COUNT; i++) {
-            rabbitAnimators[i].update(deltaTime);
-            const auto& matrices =rabbitAnimators[i].getBoneMatrices();
-            std::copy(matrices.begin(),matrices.end(),allBoneMatrices.begin() + i * BONE_COUNT);
-        }
-        size_t activeCount = rabbitAnimators.size();
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, boneSSBO);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, activeCount * BONE_COUNT *sizeof(glm::mat4), allBoneMatrices.data());
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, modelSSBO);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, activeCount*sizeof(glm::mat4), allModelMatrices.data());
-        glBindVertexArray(rabbitMesh.vao);
-    
-        //Draw Male Rabbits
-        glEnableVertexAttribArray(5);
-        glDisableVertexAttribArray(6);
-        rabbitShader.setInt("isMale", 1);
-        glDrawElementsInstanced(GL_TRIANGLES, rabbitMesh.indices.size(), GL_UNSIGNED_INT, nullptr, maleRabbits.size());
-        //Draw Female Rabbits
-        glDisableVertexAttribArray(5);
-        glEnableVertexAttribArray(6);
-        rabbitShader.setInt("isMale", 0);
-        glDrawElementsInstanced(GL_TRIANGLES, rabbitMesh.indices.size(), GL_UNSIGNED_INT, nullptr, femaleRabbits.size());
-        glBindVertexArray(0);
-
+        //Draw all Foxes
         foxShader.use();
         foxShader.setMat4("projection", projection);
         foxShader.setMat4("view", camera.GetViewMatrix());
-        foxShader.setInt("bonesPerInstance", FOX_BONE_COUNT);
-        //Setup the final matrices based on the state of the animators
-        #pragma omp parallel for
-        for (int i = 0; i < FOX_COUNT; i++) {
-            foxAnimators[i].update(deltaTime);
-            const auto& matrices =foxAnimators[i].getBoneMatrices();
-            std::copy(matrices.begin(),matrices.end(),allFoxBoneMatrices.begin() + i * FOX_BONE_COUNT);
-        }
-        size_t activeFoxCount = foxAnimators.size();
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, foxBoneSSBO);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, activeFoxCount * FOX_BONE_COUNT *sizeof(glm::mat4), allFoxBoneMatrices.data());
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, foxModelSSBO);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, activeFoxCount*sizeof(glm::mat4), allFoxModelMatrices.data());
-        glBindVertexArray(foxMesh.vao);
-        //Draw the male foxes
-        glEnableVertexAttribArray(5);
-        glDisableVertexAttribArray(6);
-        foxShader.setInt("isMale", 1);
-        glDrawElementsInstanced(GL_TRIANGLES, foxMesh.indices.size(), GL_UNSIGNED_INT, nullptr, FOX_COUNT);
-
+        foxShader.setInt("bonesPerInstance", foxes.boneCount());
+        foxes.draw(deltaTime);
 
         //Issue the draw call for the carrots
         carrotShader.use();
@@ -686,111 +621,100 @@ int main() {
         glBindVertexArray(0);
 
         //For the next frame
-        //Update the states for all rabbits
         std::unordered_set<int> removeCarrots;
-        //Update the states for male rabbits
-        for(unsigned int i=0; i<maleRabbits.size(); i++){
-            auto& rabbit = maleRabbits[i];
-            auto flag = rabbit.update(deltaTime, noiseMap, spatialMap, circularOffsets);
-            if(flag.first==1){//Delete the carrot
-                removeCarrots.insert(flag.second);
-            }else if(flag.first==2){//Try to mate with the rabbit
-                matingEvents.emplace_back(static_cast<int>(i), flag.second);
+        std::vector<AnimalHandle> rabbitDeaths;
+        std::vector<AnimalHandle> foxDeaths;
+        std::vector<MatingEvent> matingEvents;
+        std::vector<BirthEvent> birthEvents;
+        std::vector<HuntEvent> huntEvents;
+
+        //Update the states for all rabbits
+        for(int i:rabbits.indices()){
+            AnimalHandle h = rabbits.handle(i);
+            auto* male = rabbits.getMale(h);
+            auto* female = rabbits.getFemale(h);
+            Animal* rabbit = rabbits.get(h);
+            auto flag = male?male->update(deltaTime, noiseMap, spatialMap, circularOffsets):female->update(deltaTime, noiseMap, spatialMap, circularOffsets);
+
+            if(flag.first==1){//Eat the carrot only if no other rabbit has claimed it
+                if(removeCarrots.insert(flag.second).second){
+                    rabbit->hunger -= randomFloat(0.7f,1.6f);
+                    rabbit->thirst += randomFloat(0.6f,0.9f);
+                    std::cout<<"Rabbit "<<rabbit->locID<<" ate a carrot.\n";
+                }
+            }else if(flag.first==2){//Try to mate
+                AnimalHandle partner = rabbits.handle(flag.second);
+                if(male){
+                    matingEvents.push_back({h,partner});
+                }else{
+                    matingEvents.push_back({partner,h});
+                }
+            }else if(flag.first==3 && female){//Give Birth
+                birthEvents.push_back({h,female->fatherGenes,randomInt(rabbitReproduction.minChildren,rabbitReproduction.maxChildren)});
+            }else if(flag.first==4){//Death animation finished
+                rabbitDeaths.push_back(h);
             }
         }
-        //Update the states for female rabbits
-        for(unsigned int i=0; i<femaleRabbits.size(); i++){
-            auto& rabbit = femaleRabbits[i];
-            auto flag = rabbit.update(deltaTime, noiseMap, spatialMap, circularOffsets);
-            if(flag.first==1){//Delete the carrot
-                removeCarrots.insert(flag.second);
-            }else if(flag.first==2){//Try to mate with the rabbit
-                matingEvents.emplace_back(flag.second, static_cast<int>(i));
-            }else if(flag.first==3){//Give Birth
-                birthEvents.emplace_back(i, rabbit.matePartnerID, randomInt(1,7));
+
+        //Update the states for all Foxes
+        for(int i:foxes.indices()){
+            AnimalHandle h = foxes.handle(i);
+            auto* male = foxes.getMale(h);
+            auto* female = foxes.getFemale(h);
+            Animal* fox = foxes.get(h);
+            if(!fox) continue;
+            auto flag = male?male->update(deltaTime,noiseMap,preySpatialMap,circularOffsets):female->update(deltaTime,noiseMap,preySpatialMap,circularOffsets);
+            if(flag.first==1 || flag.first==2){//Hunt Rabbit
+                AnimalHandle prey = rabbits.handle(flag.second);
+                if(flag.first==1 && rabbits.getMale(prey)){
+                    huntEvents.push_back({h,prey});
+                }else if(flag.first==2 && rabbits.getFemale(prey)){
+                    huntEvents.push_back({h,prey});
+                }
+            }else if(flag.first==5){//Try to Mate
+                AnimalHandle partner = foxes.handle(flag.second);
+                if(male){
+                    matingEvents.push_back({h,partner});
+                }else{
+                    matingEvents.push_back({partner,h});
+                }
+            }else if(flag.first==3 && female){//Give Birth
+                birthEvents.push_back({h,female->fatherGenes,randomInt(foxReproduction.minChildren,foxReproduction.maxChildren)});
+            }else if(flag.first==4){//Death Animation Finished
+                foxDeaths.push_back(h);
+            }
+        }
+
+        //Remove the animals whose death animations have finished
+        for(const auto& h:rabbitDeaths) rabbits.remove(h);
+        for(const auto& h:foxDeaths) foxes.remove(h);
+
+        //Resolve hunts before reproduction so dead rabbits cannot mate or give birth
+        for(const auto& event:huntEvents){
+            auto* fox = foxes.get(event.fox);
+            auto* prey = rabbits.get(event.prey);
+            if(!fox || !prey || fox->dead || prey->dead) continue;
+
+            //Check the actual positions instead of the old snapshot positions
+            glm::vec3 diff = prey->transform.position - fox->transform.position;
+            diff.y = 0.0f;
+            if(glm::dot(diff,diff)>0.25f) continue;
+
+            //Reward only the first fox that successfully removes the prey
+            if(rabbits.remove(event.prey)){
+                fox->hunger -= randomFloat(4.8f,5.8f);
+                fox->thirst += randomFloat(0.2f,0.4f);
+                std::cout<<"Fox "<<fox->locID<<" ate a rabbit.\n";
             }
         }
 
         //Resolve the mating events
-        std::set<std::pair<int,int>> attemptedPairs;
-        for(const auto& event: matingEvents){
-            int m = event.maleIndex;
-            int f = event.femaleIndex;
-            if(m<0 || m>=maleRabbits.size()) continue;
-            if(f<0 || f>=maleRabbits.size()) continue;
-            if(!attemptedPairs.emplace(m ,f).second) continue;
+        resolveMatingEvents(rabbits,matingEvents);
+        resolveMatingEvents(foxes,matingEvents);
 
-            resolveMating(maleRabbits[m], femaleRabbits[f], m, f);
-        }
-        attemptedPairs.clear();
-        matingEvents.clear();
-
-        //Create the newBorns
-        bool populationChanged = false;
-        for(const auto& b:birthEvents){
-            if(b.fatherIndex < 0 || b.fatherIndex >= maleRabbits.size()) continue;
-            if(b.motherIndex < 0 || b.motherIndex >= femaleRabbits.size()) continue;
-            std::cout<<"Rabbit "<<b.motherIndex<<" gave birth to "<<b.numChildren<<" children.\n";
-            for(unsigned int i=0; i<b.numChildren; i++){
-                if(rabbitAnimators.size() >= MAX_RABBIT_COUNT || !rabbitPool.hasFree()) break; //No space to spawn more rabbits
-                const auto mother = femaleRabbits[b.motherIndex];
-                const auto father = maleRabbits[b.fatherIndex];
-                bool male = randomFloat(0,1)>0.5f?true:false;
-                //Setup the animator
-                rabbitAnimators.emplace_back(rabbitAnimation);
-                rabbitAnimators.back().play("Armature.001|Armature.001|Idle");
-                int index = rabbitAnimators.size()-1;
-                int locID = rabbitPool.acquire(gen);
-                locIDs.push_back(locID);
-                glm::vec3 p = mother.transform.position;
-                glm::vec3 offset(randomFloat(-0.5f, 0.5f),0.0f,randomFloat(-0.5f, 0.5f));
-                if(validPosition(p + offset, noiseMap)) p += offset;
-                glm::mat4 T = glm::translate(glm::mat4(1.0f), p);
-                glm::mat4 S = glm::scale(glm::mat4(1.0f), glm::vec3(0.003f));
-                allModelMatrices[index] = (T * S);                  
-                if(male){
-                    maleRabbits.emplace_back(&rabbitMesh, &rabbitAnimators[index], &allModelMatrices[index]);
-                    maleIndexMap.push_back(index);
-                    //Set inhereted values 
-                    auto& child = maleRabbits.back();
-                    child.locID = locID;
-                    child.speed = inheritedTraitValue(father.speed, mother.speed, mother.gestation_period,1.0f, 8.0f);
-                    child.eyesight = inheritedTraitValue(father.eyesight, mother.eyesight, mother.gestation_period,2.0f,12.0f);
-                    child.attractiveness = inheritedTraitValue(father.attractiveness, mother.attractiveness, mother.gestation_period, 0.0f, 10.0f);
-                    child.gestation_period = inheritGestation(father.gestation_period, mother.gestation_period);
-                    child.reproductive_urge = 0.0f;
-                    child.transform.scale = glm::vec3(randomFloat(0.0008f, 0.001f)); 
-                    child.child = true;
-                    child.childTimer = randomFloat(10,15);
-                }else{
-                    femaleRabbits.emplace_back(&rabbitMesh, &rabbitAnimators[index], &allModelMatrices[index]);                 
-                    femaleIndexMap.push_back(index);
-                    //Set inhereted values 
-                    auto& child = femaleRabbits.back();
-                    child.locID = locID;
-                    child.speed = inheritedTraitValue(father.speed, mother.speed, mother.gestation_period,1.0f, 8.0f);
-                    child.eyesight = inheritedTraitValue(father.eyesight, mother.eyesight, mother.gestation_period,2.0f,12.0f);
-                    child.attractiveness = inheritedTraitValue(father.attractiveness, mother.attractiveness, mother.gestation_period, 0.0f, 10.0f);
-                    child.gestation_period = inheritGestation(father.gestation_period, mother.gestation_period);
-                    child.reproductive_urge = 0.0f;
-                    child.transform.scale = glm::vec3(randomFloat(0.0008f, 0.001f)); 
-                    child.child = true;
-                    child.childTimer = randomFloat(10,15);       
-                }
-                populationChanged = true;
-                RABBIT_COUNT++;
-            }
-        }
-        birthEvents.clear();
-
-        //Update VBOs if population changes
-        if(populationChanged){
-            glBindBuffer(GL_ARRAY_BUFFER, maleMap);
-            glBufferData(GL_ARRAY_BUFFER, maleIndexMap.size()*sizeof(int), maleIndexMap.data(), GL_DYNAMIC_DRAW);
-            glBindBuffer(GL_ARRAY_BUFFER, femaleMap);
-            glBufferData(GL_ARRAY_BUFFER, femaleIndexMap.size()*sizeof(int), femaleIndexMap.data(), GL_DYNAMIC_DRAW);
-            glBindBuffer(GL_ARRAY_BUFFER, 0);
-        }
+        //Resolve Birth Events
+        resolveBirthEvents(rabbits,birthEvents,noiseMap,rabbitReproduction);
+        resolveBirthEvents(foxes,birthEvents,noiseMap,foxReproduction);
 
         //Remove the carrots from the instance and the pool
         carrotInstanceData.erase(std::remove_if(carrotInstanceData.begin(),carrotInstanceData.end(),
@@ -806,7 +730,7 @@ int main() {
             carrotPool.release(i);
         }
         //Spawn new carrots to match rabbit population
-        numCarrots = std::min(RABBIT_COUNT,static_cast<int>(spawnPoints.size()));
+        numCarrots = std::min(rabbits.size(),static_cast<int>(spawnPoints.size()));
         while(carrotInstanceData.size() <
             static_cast<size_t>(numCarrots) &&
             carrotPool.hasFree()){
@@ -834,6 +758,8 @@ int main() {
 
         glfwSwapBuffers(window);
     }
+    rabbits.cleanup();
+    foxes.cleanup();
     hud.cleanup();
     glfwTerminate();
     return 0;
