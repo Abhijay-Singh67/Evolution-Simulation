@@ -660,4 +660,66 @@ class Animator{
             return finalBoneMatrices;
         }
 };
+
+//helper functions
+void printSkeletonNodeHierarchy(
+    const SkeletonNode& node,
+    const std::string& prefix = "",
+    bool isLast = true,
+    bool bonesOnly = false
+) {
+    bool isBone = (node.boneID != -1);
+
+    if (!bonesOnly || isBone) {
+        std::cout << prefix;
+        if (!prefix.empty()) {
+            std::cout << (isLast ? "└── " : "├── ");
+        }
+
+        std::cout << node.name;
+        if (isBone) {
+            std::cout << " [boneID: " << node.boneID << "]";
+        } else {
+            std::cout << " [node]";
+        }
+        std::cout << '\n';
+    }
+
+    std::string childPrefix = prefix;
+    if (!prefix.empty()) {
+        childPrefix += (isLast ? "    " : "│   ");
+    }
+
+    for (size_t i = 0; i < node.children.size(); ++i) {
+        bool childIsLast = (i + 1 == node.children.size());
+        printSkeletonNodeHierarchy(node.children[i], childPrefix, childIsLast, bonesOnly);
+    }
+}
+
+void printBoneHierarchy(const AnimationObject& animObject, bool bonesOnly = false) {
+    if (animObject.skeleton == nullptr) {
+        std::cout << "AnimationObject has no skeleton.\n";
+        return;
+    }
+
+    const Skeleton& skel = animObject.skeleton->skeleton;
+    std::cout << "Bone Hierarchy (total bones in map: " << skel.boneMap.size() << "):\n";
+    printSkeletonNodeHierarchy(skel.root, "", true, bonesOnly);
+}
+
+void printAnimationNames(const AnimationObject& animObject) {
+    if (animObject.animations.empty()) {
+        std::cout << "No animations found.\n";
+        return;
+    }
+
+    std::cout << "Animations (" << animObject.animations.size() << "):\n";
+    for (const auto& [name, clip] : animObject.animations) {
+        std::string displayName = name.empty() ? "<unnamed>" : name;
+        std::cout << "  - " << displayName
+                  << " (duration: " << clip.duration
+                  << ", tps: " << clip.ticksPerSecond
+                  << ", channels: " << clip.channels.size() << ")\n";
+    }
+}
 #endif

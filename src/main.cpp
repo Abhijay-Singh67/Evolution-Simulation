@@ -299,7 +299,6 @@ int main() {
     std::vector<glm::vec3> rabbitVertices;
     std::vector<unsigned int> rabbitIndices;
     std::vector<unsigned int> rabbitMaterials;
-    std::cout<<std::endl;
     meshlodah.loadFBX("rabbit.fbx",rabbitVertices, rabbitIndices,rabbitMaterials, true);
     Mesh rabbitMesh = Mesh(rabbitVertices, rabbitIndices);
     //Setting up the materials buffer
@@ -438,6 +437,104 @@ int main() {
     glVertexAttribDivisor(6, 1);
     glBindVertexArray(0);
 
+    //Load the Foxes
+    std::vector<glm::vec3> foxVertices;
+    std::vector<unsigned int> foxIndices;
+    std::vector<unsigned int> foxMaterials;
+    meshlodah.loadFBX("fox.fbx",foxVertices, foxIndices, foxMaterials, true);
+    Mesh foxMesh = Mesh(foxVertices, foxIndices);
+    //Setting up the materials buffer
+    glBindVertexArray(foxMesh.vao);
+    unsigned int foxMatBuffer;
+    glGenBuffers(1, &foxMatBuffer);
+    glBindBuffer(GL_ARRAY_BUFFER, foxMatBuffer);
+    glBufferData(GL_ARRAY_BUFFER, foxMaterials.size()*sizeof(unsigned int), foxMaterials.data(), GL_STATIC_DRAW);
+    glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, sizeof(unsigned int), (void*)0);
+    glEnableVertexAttribArray(2);
+    glBindVertexArray(0);
+    //Making the rabbit shader
+    Shader  foxShader = Shader("src/fox.vs", "src/fox.fs", false);
+    //Make the Rabbit Animation Object
+    AnimationObject foxAnimation = AnimationObject("fox.fbx");
+    //Now lets send the boneData as a Buffer
+    glBindVertexArray(foxMesh.vao);
+    unsigned int foxBoneVBO;
+    glGenBuffers(1, &foxBoneVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, foxBoneVBO);
+    glBufferData(GL_ARRAY_BUFFER, foxAnimation.skeleton->vertexData.size()*sizeof(VertexBoneData), foxAnimation.skeleton->vertexData.data(), GL_STATIC_DRAW);
+    // Bone IDs
+    glVertexAttribIPointer(3,4,GL_INT,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, boneIDs));
+    glEnableVertexAttribArray(3);
+    // Bone weights
+    glVertexAttribPointer(4,4,GL_FLOAT,GL_FALSE,sizeof(VertexBoneData),(void*)offsetof(VertexBoneData, weights));
+    glEnableVertexAttribArray(4);
+    //Make multiple Foxes
+    int MAX_FOX_COUNT = (int)spawnPoints.size();
+    int FOX_COUNT = 25; //Initial Fox Population
+    //For safety we clamp the fox population at the maxfoxpopulation
+    FOX_COUNT = std::min(FOX_COUNT, MAX_FOX_COUNT);
+    const int FOX_BONE_COUNT = foxAnimation.skeleton->skeleton.boneMap.size();
+    //Add different animators for all foxes
+    std::vector<Animator> foxAnimators;
+    foxAnimators.reserve(MAX_FOX_COUNT);
+    //Make an entity SSBO index map
+    //This puts the index of the SSBO data at the instance location in the vector
+    std::vector<int> maleFoxIndexMap;
+    std::vector<int> femaleFoxIndexMap;
+    maleFoxIndexMap.reserve(FOX_COUNT/2);
+    femaleFoxIndexMap.reserve(FOX_COUNT- FOX_COUNT/2);
+    //Make the random position pool for the foxes
+    RandomIdPool foxPool = RandomIdPool(spawnPoints.size());
+    std::vector<int> foxLocIDs;
+    foxLocIDs.reserve(FOX_COUNT);
+
+    //Make the bone matrices for all foxes
+    std::vector<glm::mat4> allFoxBoneMatrices(MAX_FOX_COUNT * FOX_BONE_COUNT, glm::mat4(1.0f));
+    //Add different model matrices for all foxes
+    std::vector<glm::mat4> allFoxModelMatrices(MAX_FOX_COUNT, glm::mat4(1.0f));
+
+    //Put all the initial model matrices and animators in their vectors
+    for(unsigned int i=0; i<FOX_COUNT; i++){
+        int locID = foxPool.acquire(gen);
+        foxLocIDs.push_back(locID);
+        glm::vec3 p = glm::vec3(spawnPoints[locID].x, 0, spawnPoints[locID].y);
+        glm::mat4 T = glm::translate(glm::mat4(1.0f), p);
+        glm::mat4 S = glm::scale(glm::mat4(1.0f), glm::vec3(1.0f));
+        allFoxModelMatrices[i] = (T * S);
+        foxAnimators.emplace_back(foxAnimation);
+        foxAnimators.back().play("Fox_idle");
+        maleFoxIndexMap.push_back(i);
+    }
+
+    //Setup the SSBOs
+    unsigned int foxBoneSSBO;
+    glGenBuffers(1, &foxBoneSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, foxBoneSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, allFoxBoneMatrices.size()*sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, foxBoneSSBO);
+    unsigned int foxModelSSBO;
+    glGenBuffers(1, &foxModelSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, foxModelSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, allFoxModelMatrices.size()*sizeof(glm::mat4), nullptr, GL_DYNAMIC_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, foxModelSSBO);
+    //Setup the entity index maps
+    glBindVertexArray(foxMesh.vao);
+    unsigned int maleFoxMap;
+    glGenBuffers(1, &maleFoxMap);
+    glBindBuffer(GL_ARRAY_BUFFER, maleFoxMap);
+    glBufferData(GL_ARRAY_BUFFER, maleFoxIndexMap.size()*sizeof(int), maleFoxIndexMap.data(), GL_DYNAMIC_DRAW);
+    glVertexAttribIPointer(5, 1, GL_INT, sizeof(int), (void*)0);
+    glEnableVertexAttribArray(5);
+    glVertexAttribDivisor(5, 1);
+    unsigned int femaleFoxMap;
+    glGenBuffers(1, &femaleFoxMap);
+    glBindBuffer(GL_ARRAY_BUFFER, femaleFoxMap);
+    glBufferData(GL_ARRAY_BUFFER, femaleFoxIndexMap.size()*sizeof(int), femaleFoxIndexMap.data(), GL_DYNAMIC_DRAW);
+    glVertexAttribIPointer(6, 1, GL_INT, sizeof(int), (void*)0);
+    glEnableVertexAttribArray(6);
+    glVertexAttribDivisor(6, 1);
+    glBindVertexArray(0);
+
     //Spawn and distribute Carrots
     //Make the carrots
     std::vector<glm::vec3> carrotVertices;
@@ -532,17 +629,9 @@ int main() {
         //Setup the final matrices based on the state of the animators
         #pragma omp parallel for
         for (int i = 0; i < RABBIT_COUNT; i++) {
-
             rabbitAnimators[i].update(deltaTime);
-
-            const auto& matrices =
-                rabbitAnimators[i].getBoneMatrices();
-
-            std::copy(
-                matrices.begin(),
-                matrices.end(),
-                allBoneMatrices.begin() + i * BONE_COUNT
-            );
+            const auto& matrices =rabbitAnimators[i].getBoneMatrices();
+            std::copy(matrices.begin(),matrices.end(),allBoneMatrices.begin() + i * BONE_COUNT);
         }
         size_t activeCount = rabbitAnimators.size();
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, boneSSBO);
@@ -562,6 +651,30 @@ int main() {
         rabbitShader.setInt("isMale", 0);
         glDrawElementsInstanced(GL_TRIANGLES, rabbitMesh.indices.size(), GL_UNSIGNED_INT, nullptr, femaleRabbits.size());
         glBindVertexArray(0);
+
+        foxShader.use();
+        foxShader.setMat4("projection", projection);
+        foxShader.setMat4("view", camera.GetViewMatrix());
+        foxShader.setInt("bonesPerInstance", FOX_BONE_COUNT);
+        //Setup the final matrices based on the state of the animators
+        #pragma omp parallel for
+        for (int i = 0; i < FOX_COUNT; i++) {
+            foxAnimators[i].update(deltaTime);
+            const auto& matrices =foxAnimators[i].getBoneMatrices();
+            std::copy(matrices.begin(),matrices.end(),allFoxBoneMatrices.begin() + i * FOX_BONE_COUNT);
+        }
+        size_t activeFoxCount = foxAnimators.size();
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, foxBoneSSBO);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, activeFoxCount * FOX_BONE_COUNT *sizeof(glm::mat4), allFoxBoneMatrices.data());
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, foxModelSSBO);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, activeFoxCount*sizeof(glm::mat4), allFoxModelMatrices.data());
+        glBindVertexArray(foxMesh.vao);
+        //Draw the male foxes
+        glEnableVertexAttribArray(5);
+        glDisableVertexAttribArray(6);
+        foxShader.setInt("isMale", 1);
+        glDrawElementsInstanced(GL_TRIANGLES, foxMesh.indices.size(), GL_UNSIGNED_INT, nullptr, FOX_COUNT);
+
 
         //Issue the draw call for the carrots
         carrotShader.use();
