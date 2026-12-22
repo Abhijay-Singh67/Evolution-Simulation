@@ -23,6 +23,38 @@ struct AnimalHandle{
     uint64_t generation = 0;
 };
 
+inline constexpr float FOX_HUNT_REACH = 0.65f;
+inline constexpr float FOX_HUNT_REACH_SQ = FOX_HUNT_REACH*FOX_HUNT_REACH;
+
+struct HuntTarget{
+    AnimalHandle handle;
+    glm::vec3 position = glm::vec3(0.0f);
+    bool male = false;
+};
+
+struct HuntLock{
+    AnimalHandle target;
+    AnimalHandle rejected;
+    float elapsed = 0.0f;
+    float noProgress = 0.0f;
+    float bestDistance = FLT_MAX;
+    float rejectTimer = 0.0f;
+    float searchTimer = 0.0f;
+    float turnSign = 1.0f;
+
+    void clear(){
+        target = {};
+        elapsed = 0.0f;
+        noProgress = 0.0f;
+        bestDistance = FLT_MAX;
+        turnSign = 1.0f;
+    }
+};
+
+inline bool sameAnimal(AnimalHandle a, AnimalHandle b){
+    return a.species==b.species && a.index==b.index && a.generation==b.generation;
+}
+
 struct Genes{
     float speed = 0.0f;
     float eyesight = 0.0f;
@@ -59,10 +91,10 @@ struct ReproductionConfig{
 const ReproductionConfig rabbitReproduction = {
     1.0f, 8.0f, //Speed
     2.0f, 12.0f, //Eyesight
-    3.0f, 8.0f, //Gestation
+    5.0f, 10.0f, //Gestation
     0.0008f, 0.001f, //Child Scale
-    10.0f, 15.0f, //Child Time
-    1, 7, //Number of Children
+    15.0f, 22.0f, //Child Time
+    1, 3, //Number of Children
     "Armature.001|Armature.001|Idle"
 };
 
@@ -180,6 +212,7 @@ struct Animal{
     bool triedMating = false;
     bool matedSuccessfully = false;
     AnimalHandle matePartner;
+    HuntLock huntLock;
     float restTimer = 0.0f;
     float deathTimer = 0.0f;
 
@@ -219,6 +252,53 @@ struct Animal{
         return true;
     }
 
+    std::pair<int,int> pursuePrey(const HuntTarget& prey, float deltaTime, const std::vector<float>& noiseMap, const std::string& runAnim, const std::string& idleAnim){
+        glm::vec3 diff = prey.position-transform.position;
+        diff.y = 0.0f;
+        float distanceSq = glm::dot(diff,diff);
+
+        if(distanceSq>FOX_HUNT_REACH_SQ){
+            float distance = std::sqrt(distanceSq);
+            glm::vec3 direction = diff/distance;
+            float moveTime = std::min(deltaTime,(distance-FOX_HUNT_REACH*0.5f)/std::max(speed,0.001f));
+            float side = huntLock.turnSign;
+            const float angles[] = {0.0f,side*30.0f,-side*30.0f,side*60.0f,-side*60.0f,side*90.0f,-side*90.0f};
+            bool moved = false;
+
+            for(float angle:angles){
+                float theta = glm::radians(angle);
+                glm::vec3 dir(direction.x*std::cos(theta)-direction.z*std::sin(theta),0.0f,direction.x*std::sin(theta)+direction.z*std::cos(theta));
+                if(move(dir,moveTime,noiseMap)){
+                    moveDir = dir;
+                    if(angle!=0.0f) huntLock.turnSign = angle>0.0f?1.0f:-1.0f;
+                    STATE = 2;
+                    animator->crossFade(runAnim);
+                    moved = true;
+                    break;
+                }
+            }
+
+            if(!moved){
+                STATE = 0;
+                animator->crossFade(idleAnim);
+                return {0,0};
+            }
+
+            diff = prey.position-transform.position;
+            diff.y = 0.0f;
+            distanceSq = glm::dot(diff,diff);
+        }
+
+        if(distanceSq<=FOX_HUNT_REACH_SQ){
+            STATE = 0;
+            stateTimer = 0.0f;
+            animator->crossFade(idleAnim);
+            return {prey.male?1:2,prey.handle.index};
+        }
+
+        return {0,0};
+    }
+
     bool fleeFromPredator(glm::vec3 predatorPos, float deltaTime, const std::vector<float>& noiseMap, const std::string& runAnim, const std::string& idleAnim){
         //Calculate the direction away from the predator
         glm::vec3 dir = transform.position - predatorPos;
@@ -234,7 +314,7 @@ struct Animal{
 
         //Cancel any ongoing rest
         restTimer = 0.0f;
-        escapeTimer = 3.0f;
+        escapeTimer = 1.0f;
         stateTimer = 0.0f;
 
         //Try alternative directions if terrain blocks the escape
@@ -267,7 +347,7 @@ struct MaleRabbit : public Animal{
     std::string death =  "Armature.001|Armature.001|Die";
 
     MaleRabbit(Mesh* mesh, Animator* animator, glm::mat4* model): Animal(mesh, animator, model){
-        REPRODUCTION_THRESHOLD = randomFloat(3, 5);
+        REPRODUCTION_THRESHOLD = randomFloat(3.5f,5.0f);
         HUNGER_DEATH_THRESHOLD = randomFloat(5, 6.5f);
         //Initialize the state randomly
         this->hunger = randomFloat(0, 1);
@@ -277,7 +357,7 @@ struct MaleRabbit : public Animal{
         this->speed = randomFloat(3.0f, 5.0f);
         this->eyesight = randomFloat(4.0f ,6.0f);
         this->attractiveness = randomFloat(0.0f, 10.0f);
-        this->gestation_period = randomFloat(3, 8);
+        this->gestation_period = randomFloat(5, 10);
     }
 
     std::pair<int,int> update(float deltaTime,const std::vector<float>& noiseMap, std::unordered_map<int, std::vector<std::pair<glm::vec4,int>>>& spatialHash, std::vector<GridOffset>& circularOffsets){
@@ -287,11 +367,11 @@ struct MaleRabbit : public Animal{
             return {0,0};//Allow the death animation to finish
         }
         updateMetabolism(deltaTime);
-        this->reproductive_urge += randomFloat(0.05, 0.08)*deltaTime;
+        this->reproductive_urge += randomFloat(0.07f,0.09f)*deltaTime;
         if(hunger > HUNGER_DEATH_THRESHOLD){
             STATE = 2;
             animator->crossFade(death, 0.25F, false);
-            deathTimer = randomFloat(3, 5);
+            deathTimer = 4.0f;
             dead = true;
             return {0,0};
         }
@@ -316,7 +396,7 @@ struct MaleRabbit : public Animal{
                 animator->crossFade("Armature.001|Armature.001|Idle");
                 std::cout<<"Male Rabbit"<<this->locID<<" mated with Female Rabbit "<<matePartner.index<<"\n";
             }else{
-                reproductive_urge *= 0.7f;
+                reproductive_urge *= 0.95f;
                 escapeTimer = randomFloat(2.0f, 4.0f);
                 wander(escapeTimer, run,1);
             }
@@ -327,7 +407,7 @@ struct MaleRabbit : public Animal{
         PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets, noiseMap);
 
         //Check for predators
-        if(res.foundMaleWolf || res.foundFemaleWolf){
+        if((res.foundMaleWolf && res.closestMaleWolfDistSq<=0.49f*eyesight*eyesight) || (res.foundFemaleWolf && res.closestFemaleWolfDistSq<=0.49f*eyesight*eyesight)){
             bool femaleCloser = res.foundFemaleWolf && (!res.foundMaleWolf || res.closestFemaleWolfDistSq < res.closestMaleWolfDistSq);
             glm::vec3 predatorPos = femaleCloser?res.closestFemaleWolfPos:res.closestMaleWolfPos;
 
@@ -360,7 +440,8 @@ struct MaleRabbit : public Animal{
         stateTimer -= deltaTime;
 
         //Make decision on what you want to do
-        if(hunger>HUNGER_THRESHOLD){
+        bool matingOpportunity = !child && reproductive_urge>REPRODUCTION_THRESHOLD && res.foundFemaleRabbit;
+        if(hunger>HUNGER_THRESHOLD && (!matingOpportunity || hunger>1.25f*HUNGER_THRESHOLD)){
             //Find Food
             //Look to see if you can find some food in the eyesight radius
             if(res.foundCarrot){
@@ -388,7 +469,7 @@ struct MaleRabbit : public Animal{
                 //Look for the carrot randomly
                 wander(1.5f, run,1);
             }
-        }else if(thirst>THIRST_THRESHOLD){
+        }else if(thirst>THIRST_THRESHOLD && (!matingOpportunity || thirst>1.25f*THIRST_THRESHOLD)){
             //Find Water
             //Look to see if there is a water source in eyesight
             if(res.foundWater){
@@ -503,7 +584,7 @@ struct FemaleRabbit : public Animal{
     Genes fatherGenes;//Store the genes at conception even if the father dies
 
     FemaleRabbit(Mesh* mesh, Animator* animator, glm::mat4* model): Animal(mesh, animator, model){
-        REPRODUCTION_THRESHOLD = randomFloat(4, 8);
+        REPRODUCTION_THRESHOLD = randomFloat(5.0f,7.0f);
         HUNGER_DEATH_THRESHOLD = randomFloat(5, 6.5f);
         //Initialize the state randomly
         this->hunger = randomFloat(0, 1);
@@ -513,7 +594,7 @@ struct FemaleRabbit : public Animal{
         this->speed = randomFloat(3.0f, 5.0f);
         this->eyesight = randomFloat(4.0f ,6.0f);
         this->attractiveness = randomFloat(0.0f, 10.0f);
-        this->gestation_period = randomFloat(3, 8);
+        this->gestation_period = randomFloat(5, 10);
     }
 
     std::pair<int,int> update(float deltaTime,const std::vector<float>& noiseMap, std::unordered_map<int, std::vector<std::pair<glm::vec4,int>>>& spatialHash, std::vector<GridOffset>& circularOffsets){
@@ -524,11 +605,11 @@ struct FemaleRabbit : public Animal{
         }
         float pregnancyProgress = pregnant? glm::clamp(1.0f - pregnancyTimer / gestation_period,0.0f, 1.0f): 0.0f;
         updateMetabolism(deltaTime, pregnancyProgress);
-        this->reproductive_urge += pregnant?0:randomFloat(0.03, 0.06)*deltaTime;
+        this->reproductive_urge += pregnant?0:randomFloat(0.045f,0.065f)*deltaTime;
         if(hunger > HUNGER_DEATH_THRESHOLD){
             STATE = 2;
             animator->crossFade(death, 0.25F, false);
-            deathTimer = randomFloat(3, 5);
+            deathTimer = 4.0f;
             dead = true;
             return {0,0};
         }
@@ -567,7 +648,7 @@ struct FemaleRabbit : public Animal{
                 animator->crossFade("Armature.001|Armature.001|Idle");
                 std::cout<<"Female Rabbit"<<this->locID<<" mated with Male Rabbit"<<matePartner.index<<"\n";
             }else{
-                reproductive_urge *= 0.7f;
+                reproductive_urge *= 0.95f;
                 escapeTimer = randomFloat(2.0f, 4.0f);
                 wander(escapeTimer, run,1);
             }
@@ -579,7 +660,7 @@ struct FemaleRabbit : public Animal{
         PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets, noiseMap);
 
         //Check for predators
-        if(res.foundMaleWolf || res.foundFemaleWolf){
+        if((res.foundMaleWolf && res.closestMaleWolfDistSq<=0.49f*eyesight*eyesight) || (res.foundFemaleWolf && res.closestFemaleWolfDistSq<=0.49f*eyesight*eyesight)){
             bool femaleCloser = res.foundFemaleWolf && (!res.foundMaleWolf || res.closestFemaleWolfDistSq < res.closestMaleWolfDistSq);
             glm::vec3 predatorPos = femaleCloser?res.closestFemaleWolfPos:res.closestMaleWolfPos;
 
@@ -612,7 +693,8 @@ struct FemaleRabbit : public Animal{
         stateTimer -= deltaTime;
 
         //Make decision on what you want to do
-        if(hunger>HUNGER_THRESHOLD){
+        bool matingOpportunity = !child && !pregnant && reproductive_urge>REPRODUCTION_THRESHOLD && res.foundMaleRabbit;
+        if(hunger>HUNGER_THRESHOLD && (!matingOpportunity || hunger>1.25f*HUNGER_THRESHOLD)){
             //Find Food
             //Look to see if you can find some food in the eyesight radius
             if(res.foundCarrot){
@@ -640,7 +722,7 @@ struct FemaleRabbit : public Animal{
                 //Look for the carrot randomly
                 wander(1.5f, run,1);
             }
-        }else if(thirst>THIRST_THRESHOLD){
+        }else if(thirst>THIRST_THRESHOLD && (!matingOpportunity || thirst>1.25f*THIRST_THRESHOLD)){
             //Find Water
             //Look to see if there is a water source in eyesight
             if(res.foundWater){
@@ -756,10 +838,10 @@ struct MaleFox : public Animal{
         this->thirst = randomFloat(0,1);
         this->reproductive_urge = randomFloat(0,1);
         //setup the THRESHOLDS
-        this->HUNGER_THRESHOLD = randomFloat(4.5,5.5);
+        this->HUNGER_THRESHOLD = randomFloat(3.0f,4.0f);
         this->THIRST_THRESHOLD = randomFloat(2.8,3.5);
-        this->REPRODUCTION_THRESHOLD = randomFloat(5,8);
-        this->HUNGER_DEATH_THRESHOLD = randomFloat(12, 15);
+        this->REPRODUCTION_THRESHOLD = randomFloat(3.0f,5.0f);
+        this->HUNGER_DEATH_THRESHOLD = randomFloat(15.0f,18.0f);
         //genes
         this->speed = randomFloat(5.5,7);
         this->eyesight = randomFloat(5,7);
@@ -767,14 +849,14 @@ struct MaleFox : public Animal{
         this->gestation_period = randomFloat(8,14);
     }
 
-    std::pair<int,int> update(float deltaTime,const std::vector<float>& noiseMap, std::unordered_map<int, std::vector<std::pair<glm::vec4,int>>>& spatialHash, std::vector<GridOffset>& circularOffsets){
+    std::pair<int,int> update(float deltaTime,const std::vector<float>& noiseMap, std::unordered_map<int, std::vector<std::pair<glm::vec4,int>>>& spatialHash, std::vector<GridOffset>& circularOffsets, const HuntTarget& lockedPrey){
         if(dead){
             deathTimer -= deltaTime;
             if(deathTimer<=0.0f) return {4,locID};
             return {0,0};//Allow the death animation to finish
         }
         updateMetabolism(deltaTime);
-        this->reproductive_urge += randomFloat(0.03f, 0.05f)*deltaTime;
+        this->reproductive_urge += randomFloat(0.08f,0.12f)*deltaTime;
         if(hunger > HUNGER_DEATH_THRESHOLD){
             STATE = 3;
             animator->crossFade(sit, 0.25F, false);
@@ -796,7 +878,7 @@ struct MaleFox : public Animal{
         if(triedMating){
             if(matedSuccessfully){
                 reproductive_urge = 0.0f;
-                hunger += randomFloat(1.8f, 2.5f);
+                hunger += randomFloat(1.2f, 1.8f);
                 thirst += randomFloat(0.6f, 1.0f);
 
                 restTimer = randomFloat(2.0f, 3.0f);
@@ -805,7 +887,7 @@ struct MaleFox : public Animal{
 
                 std::cout<<"Male Fox "<<locID<<" mated with Female Fox "<<matePartner.index<<"\n";
             }else{
-                reproductive_urge *= 0.7f;
+                reproductive_urge *= 0.95f;
                 escapeTimer = randomFloat(2.0f, 4.0f);
                 wander(escapeTimer, walk, 1);
             }
@@ -827,44 +909,17 @@ struct MaleFox : public Animal{
         //Perform the perception search once
         PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets, noiseMap);
         //Make decision on what you want to do
-        if(hunger>HUNGER_THRESHOLD){
+        bool matingOpportunity = !child && reproductive_urge>REPRODUCTION_THRESHOLD && res.foundFemaleWolf;
+        if(hunger>HUNGER_THRESHOLD && (lockedPrey.handle.index>=0 || ((!matingOpportunity || hunger>1.25f*HUNGER_THRESHOLD) && thirst<=1.25f*THIRST_THRESHOLD))){
             //Find Food
             //Look to see if you can find some food in the eyesight radius
-            if(res.foundMaleRabbit || res.foundFemaleRabbit){
-                //Determine the closer rabbit
-                float maleDist = FLT_MAX, femaleDist = FLT_MAX;
-                if(res.foundMaleRabbit) maleDist = res.closestMaleRabbitDistSq;
-                if(res.foundFemaleRabbit) femaleDist = res.closestFemaleRabbitDistSq;
-                bool maleCloser = maleDist<femaleDist;
-                glm::vec3 dir = (maleCloser?res.closestMaleRabbitPos:res.closestFemaleRabbitPos) - transform.position;
-                dir.y = 0;//Make sure since rabbit can be at some y offset
-                //Move in the direction of food
-                if((maleCloser?maleDist:femaleDist)>0.25f){//Rabbit is far
-                    moveDir = glm::normalize(dir);
-                    STATE = 2;
-                    animator->crossFade(run);
-                    glm::vec3 newPos = transform.position + moveDir * speed * deltaTime;
-                    if(!validPosition(newPos, noiseMap)){
-                        escapeTimer = randomFloat(2.0f, 4.0f);
-                        wander(escapeTimer, run,2);
-                    }
-                }else{
-                    //Reached the rabbit
-                    STATE = 0;
-                    stateTimer = randomFloat(0.75f, 1.0f);
-                    animator->crossFade(idle);
-                    //Request the rabbit, only apply the reward after the hunt is resolved
-                    if(maleCloser){
-                        return {1,res.closestMaleRabbitLocID};
-                    }else{
-                        return {2,res.closestFemaleRabbitLocID};
-                    }
-                }
-            }else if(stateTimer <= 0.0f){
+            if(lockedPrey.handle.index>=0){
+                return pursuePrey(lockedPrey,deltaTime,noiseMap,run,idle);
+            }else if(stateTimer<=0.0f || STATE==2){
                 //Look for the rabbit randomly
                 wander(1.5f, walk,1);
             }
-        }else if(thirst>THIRST_THRESHOLD){
+        }else if(thirst>THIRST_THRESHOLD && (!matingOpportunity || thirst>1.25f*THIRST_THRESHOLD)){
             //Find Water
             //Look to see if there is a water source in eyesight
             if(res.foundWater){
@@ -980,7 +1035,7 @@ struct MaleFox : public Animal{
         speedFactor *= speedFactor;
         float activity = (STATE==2)?1.0f:(STATE==1?0.45f:0.0f);
         float growth = child ? 1.0f : 0.0f;
-        float hungerRate = 0.08f + 0.025f * activity * speedFactor + 0.08f * growth+ 0.25f * pregnancyProgress;
+        float hungerRate = 0.07f + 0.018f * activity * speedFactor + 0.08f * growth+ 0.18f * pregnancyProgress;
         float thirstRate = 0.018f+ 0.008f * activity * speedFactor+ 0.02f * growth+ 0.08f * pregnancyProgress;
         hunger += hungerRate * deltaTime;
         thirst += thirstRate * deltaTime;
@@ -1005,10 +1060,10 @@ struct FemaleFox : public Animal{
         this->thirst = randomFloat(0,1);
         this->reproductive_urge = randomFloat(0,1);
         //setup the THRESHOLDS
-        this->HUNGER_THRESHOLD = randomFloat(4.5,5.5);
+        this->HUNGER_THRESHOLD = randomFloat(3.0f,4.0f);
         this->THIRST_THRESHOLD = randomFloat(2.8,3.5);
-        this->REPRODUCTION_THRESHOLD = randomFloat(7,12);
-        this->HUNGER_DEATH_THRESHOLD = randomFloat(12, 15);
+        this->REPRODUCTION_THRESHOLD = randomFloat(4.0f,6.0f);
+        this->HUNGER_DEATH_THRESHOLD = randomFloat(15.0f,18.0f);
         //genes
         this->speed = randomFloat(5.5,7);
         this->eyesight = randomFloat(5,7);
@@ -1016,7 +1071,7 @@ struct FemaleFox : public Animal{
         this->gestation_period = randomFloat(8,14);
     }
 
-    std::pair<int,int> update(float deltaTime,const std::vector<float>& noiseMap, std::unordered_map<int, std::vector<std::pair<glm::vec4,int>>>& spatialHash, std::vector<GridOffset>& circularOffsets){
+    std::pair<int,int> update(float deltaTime,const std::vector<float>& noiseMap, std::unordered_map<int, std::vector<std::pair<glm::vec4,int>>>& spatialHash, std::vector<GridOffset>& circularOffsets, const HuntTarget& lockedPrey){
         if(dead){
             deathTimer -= deltaTime;
             if(deathTimer<=0.0f) return {4,locID};
@@ -1028,7 +1083,7 @@ struct FemaleFox : public Animal{
 
         //Increase reproductive urge only when not pregnant
         if(!pregnant && !child){
-            reproductive_urge += randomFloat(0.02f, 0.04f)*deltaTime;
+            reproductive_urge += randomFloat(0.07f,0.10f)*deltaTime;
         }
         if(hunger > HUNGER_DEATH_THRESHOLD){
             STATE = 3;
@@ -1051,7 +1106,7 @@ struct FemaleFox : public Animal{
         if(triedMating){
             if(matedSuccessfully){
                 reproductive_urge = 0.0f;
-                hunger += randomFloat(1.8f, 2.5f);
+                hunger += randomFloat(1.2f, 1.8f);
                 thirst += randomFloat(0.6f, 1.0f);
 
                 restTimer = randomFloat(2.0f, 3.0f);
@@ -1060,7 +1115,7 @@ struct FemaleFox : public Animal{
 
                 std::cout<<"Female Fox "<<locID<<" mated with Male Fox "<<matePartner.index<<"\n";
             }else{
-                reproductive_urge *= 0.7f;
+                reproductive_urge *= 0.95f;
                 escapeTimer = randomFloat(2.0f, 4.0f);
                 wander(escapeTimer, walk, 1);
             }
@@ -1104,44 +1159,17 @@ struct FemaleFox : public Animal{
         //Perform the perception search once
         PerceptionResult res = perceptionSearch(transform.position, eyesight, GRID_SIZE, spatialHash, circularOffsets, noiseMap);
         //Make decision on what you want to do
-        if(hunger>HUNGER_THRESHOLD){
+        bool matingOpportunity = !child && !pregnant && reproductive_urge>REPRODUCTION_THRESHOLD && res.foundMaleWolf;
+        if(hunger>HUNGER_THRESHOLD && (lockedPrey.handle.index>=0 || ((!matingOpportunity || hunger>1.25f*HUNGER_THRESHOLD) && thirst<=1.25f*THIRST_THRESHOLD))){
             //Find Food
             //Look to see if you can find some food in the eyesight radius
-            if(res.foundMaleRabbit || res.foundFemaleRabbit){
-                //Determine the closer rabbit
-                float maleDist = FLT_MAX, femaleDist = FLT_MAX;
-                if(res.foundMaleRabbit) maleDist = res.closestMaleRabbitDistSq;
-                if(res.foundFemaleRabbit) femaleDist = res.closestFemaleRabbitDistSq;
-                bool maleCloser = maleDist<femaleDist;
-                glm::vec3 dir = (maleCloser?res.closestMaleRabbitPos:res.closestFemaleRabbitPos) - transform.position;
-                dir.y = 0;//Make sure since rabbit can be at some y offset
-                //Move in the direction of food
-                if((maleCloser?maleDist:femaleDist)>0.25f){//Rabbit is far
-                    moveDir = glm::normalize(dir);
-                    STATE = 2;
-                    animator->crossFade(run);
-                    glm::vec3 newPos = transform.position + moveDir * speed * deltaTime;
-                    if(!validPosition(newPos, noiseMap)){
-                        escapeTimer = randomFloat(2.0f, 4.0f);
-                        wander(escapeTimer, run,2);
-                    }
-                }else{
-                    //Reached the rabbit
-                    STATE = 0;
-                    stateTimer = randomFloat(0.75f, 1.0f);
-                    animator->crossFade(idle);
-                    //Request the rabbit, only apply the reward after the hunt is resolved
-                    if(maleCloser){
-                        return {1,res.closestMaleRabbitLocID};
-                    }else{
-                        return {2,res.closestFemaleRabbitLocID};
-                    }
-                }
-            }else if(stateTimer <= 0.0f){
+            if(lockedPrey.handle.index>=0){
+                return pursuePrey(lockedPrey,deltaTime,noiseMap,run,idle);
+            }else if(stateTimer<=0.0f || STATE==2){
                 //Look for the rabbit randomly
                 wander(1.5f, walk,1);
             }
-        }else if(thirst>THIRST_THRESHOLD){
+        }else if(thirst>THIRST_THRESHOLD && (!matingOpportunity || thirst>1.25f*THIRST_THRESHOLD)){
             //Find Water
             //Look to see if there is a water source in eyesight
             if(res.foundWater){
@@ -1257,7 +1285,7 @@ struct FemaleFox : public Animal{
         speedFactor *= speedFactor;
         float activity = (STATE==2)?1.0f:(STATE==1?0.45f:0.0f);
         float growth = child ? 1.0f : 0.0f;
-        float hungerRate = 0.08f + 0.025f * activity * speedFactor + 0.08f * growth+ 0.25f * pregnancyProgress;
+        float hungerRate = 0.07f + 0.018f * activity * speedFactor + 0.08f * growth+ 0.18f * pregnancyProgress;
         float thirstRate = 0.018f+ 0.008f * activity * speedFactor+ 0.02f * growth+ 0.08f * pregnancyProgress;
         hunger += hungerRate * deltaTime;
         thirst += thirstRate * deltaTime;

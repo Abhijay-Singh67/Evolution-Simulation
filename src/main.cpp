@@ -22,6 +22,7 @@
 #include "randomPool.h"
 #include "gridSearch.h"
 #include<unordered_set>
+#include<unordered_map>
 #include<set>
 #include <fstream>
 #include <iomanip>
@@ -56,13 +57,13 @@ void key_callback(GLFWwindow* window, int key, int scancode, int action, int mod
 void char_callback(GLFWwindow* window, unsigned int codepoint);
 
 //TERRAIN PARAMETERS
-int GRID_SIZE=128;
+int GRID_SIZE=64;
 int OCTAVES = 5;
 float BASE_FREQUENCY = 0.025;
 float LACUNARITY = 2;
 float PERSISTENCE = 0.5;
 float AMPLITUDE = 6.5f;
-int WORLDSEED = 42;
+int WORLDSEED = randomInt(1,500);
 
 using RabbitManager = SpeciesManager<MaleRabbit, FemaleRabbit>;
 using FoxManager = SpeciesManager<MaleFox, FemaleFox>;
@@ -127,12 +128,101 @@ void computeSpatialMap(const std::vector<glm::vec4>& carrotInstanceData, RabbitM
     }
 }
 
+HuntTarget updateHuntTarget(Animal& fox, RabbitManager& rabbits, std::unordered_map<int,int>& claims, float deltaTime){
+    HuntLock& lock = fox.huntLock;
+    lock.rejectTimer = std::max(0.0f,lock.rejectTimer-deltaTime);
+    lock.searchTimer = std::max(0.0f,lock.searchTimer-deltaTime);
+
+    auto release = [&](){
+        auto* prey = rabbits.get(lock.target);
+        if(!fox.dead && prey && !prey->dead){
+            auto it = claims.find(lock.target.index);
+            if(it!=claims.end() && it->second>0) --it->second;
+        }
+        if(lock.target.index>=0 && fox.STATE==2){
+            fox.STATE = 0;
+            fox.stateTimer = 0.0f;
+        }
+        lock.clear();
+    };
+
+    if(fox.dead || fox.hunger<=fox.HUNGER_THRESHOLD || fox.restTimer>0.0f || fox.escapeTimer>0.0f){
+        release();
+        return {};
+    }
+
+    auto* locked = rabbits.get(lock.target);
+    if(locked && !locked->dead){
+        glm::vec3 diff = locked->transform.position-fox.transform.position;
+        diff.y = 0.0f;
+        float distance = std::sqrt(glm::dot(diff,diff));
+        lock.elapsed += deltaTime;
+
+        if(distance<lock.bestDistance-0.15f){
+            lock.bestDistance = distance;
+            lock.noProgress = 0.0f;
+        }else{
+            lock.noProgress += deltaTime;
+        }
+
+        if(distance<=FOX_HUNT_REACH || (distance<=1.6f*fox.eyesight && lock.elapsed<15.0f && lock.noProgress<3.0f)){
+            return {lock.target,locked->transform.position,rabbits.getMale(lock.target)!=nullptr};
+        }
+
+        lock.rejected = lock.target;
+        lock.rejectTimer = 4.0f;
+        release();
+        lock.searchTimer = 0.0f;
+    }else if(lock.target.index>=0){
+        release();
+        lock.searchTimer = 0.0f;
+    }
+
+    if(lock.searchTimer>0.0f) return {};
+    lock.searchTimer = 0.2f;
+
+    AnimalHandle chosen;
+    float bestDistanceSq = FLT_MAX;
+    int bestClaims = 0;
+
+    for(int i:rabbits.indices()){
+        AnimalHandle h = rabbits.handle(i);
+        auto* rabbit = rabbits.get(h);
+        if(!rabbit || rabbit->dead) continue;
+        if(lock.rejectTimer>0.0f && sameAnimal(h,lock.rejected)) continue;
+
+        glm::vec3 diff = rabbit->transform.position-fox.transform.position;
+        diff.y = 0.0f;
+        float distanceSq = glm::dot(diff,diff);
+        if(distanceSq>fox.eyesight*fox.eyesight) continue;
+
+        auto it = claims.find(i);
+        int priorClaims = it==claims.end()?0:it->second;
+        if(chosen.index<0 || priorClaims<bestClaims || (priorClaims==bestClaims && distanceSq<bestDistanceSq)){
+            chosen = h;
+            bestDistanceSq = distanceSq;
+            bestClaims = priorClaims;
+        }
+    }
+
+    if(chosen.index<0) return {};
+
+    lock.target = chosen;
+    lock.elapsed = 0.0f;
+    lock.noProgress = 0.0f;
+    lock.bestDistance = std::sqrt(bestDistanceSq);
+    lock.turnSign = 1.0f;
+    claims[chosen.index]++;
+
+    auto* rabbit = rabbits.get(chosen);
+    return {chosen,rabbit->transform.position,rabbits.getMale(chosen)!=nullptr};
+}
+
 bool tryMating(const Animal& male, const Animal& female){
-    float alpha = 0.5f;
-    float attraction = (male.attractiveness*female.attractiveness)/100.0f;
-    float hm = std::max(0.0f, male.hunger)/male.HUNGER_THRESHOLD;
-    float hf = std::max(0.0f, female.hunger)/female.HUNGER_THRESHOLD;
-    float fitness = std::exp(-alpha*(hm*hm + hf*hf));
+    float attraction = std::sqrt(std::clamp(male.attractiveness/10.0f,0.0f,1.0f)*std::clamp(female.attractiveness/10.0f,0.0f,1.0f));
+    float hm = std::clamp(male.hunger/male.HUNGER_DEATH_THRESHOLD,0.0f,1.0f);
+    float hf = std::clamp(female.hunger/female.HUNGER_DEATH_THRESHOLD,0.0f,1.0f);
+    float fitness = (1.0f-hm*hm)*(1.0f-hf*hf);
     float probability = attraction*fitness;
     return randomFloat(0,1)<probability;
 }
@@ -160,7 +250,9 @@ bool resolveMating(Male& male, Female& female, AnimalHandle maleHandle, AnimalHa
     female.triedMating = true;
 
     //Determine whether mating was successful
-    if(!tryMating(male,female)){
+    bool success = tryMating(male,female);
+    std::cout<<(maleHandle.species==Species::Rabbit?"Rabbit ":"Fox ")<<male.locID<<" mating attempt with "<<female.locID<<": "<<(success?"successful":"failed")<<"\n";
+    if(!success){
         male.matedSuccessfully = false;
         female.matedSuccessfully = false;
         return false;
@@ -172,9 +264,6 @@ bool resolveMating(Male& male, Female& female, AnimalHandle maleHandle, AnimalHa
 
     //Store the Father's Genes
     female.fatherGenes = {male.speed, male.eyesight, male.attractiveness, male.gestation_period};
-
-    male.triedMating = true;
-    female.triedMating = true;
 
     male.matedSuccessfully = true;
     female.matedSuccessfully = true;
@@ -209,6 +298,9 @@ void resolveMatingEvents(Manager& animals, const std::vector<MatingEvent>& matin
         resolveMating(*male,*female,event.male,event.female);
     }
 }
+
+float inheritedTraitValue(float fatherGene, float motherGene, float gestation, float minValue, float maxValue, const ReproductionConfig& config);
+float inheritGestation(float fatherGene, float motherGene, const ReproductionConfig& config);
 
 template<typename Manager>
 void resolveBirthEvents(Manager& animals, const std::vector<BirthEvent>& birthEvents, const std::vector<float>& noiseMap, const ReproductionConfig& config){
@@ -252,16 +344,17 @@ void resolveBirthEvents(Manager& animals, const std::vector<BirthEvent>& birthEv
         }
 
         std::cout<<(b.mother.species==Species::Rabbit?"Rabbit ":"Fox ")<<mother->locID<<" gave birth to "<<childrenBorn<<" children.\n";
+        if(childrenBorn<b.numChildren && !animals.hasFree()) std::cout<<"Population capacity reached.\n";
     }
 }
 
 
 float inheritedTraitValue(float fatherGene, float motherGene, float gestation, float minValue, float maxValue, const ReproductionConfig& config){
     float g = std::clamp((gestation-config.minGestation)/(config.maxGestation-config.minGestation), 0.0f, 1.0f);
-    float D = 0.8f + 0.4f*g;
+    float D = 0.95f + 0.10f*g;
 
-    std::normal_distribution<float> mutation(0.0f, 0.05f);
-    float inherited = (fatherGene + motherGene)*0.5f;
+    std::normal_distribution<float> mutation(0.0f, 0.075f);
+    float inherited = randomFloat(0.0f,1.0f)<0.5f?fatherGene:motherGene;
 
     return std::clamp(inherited*D*(1.0f + mutation(gen)), minValue, maxValue);
 }
@@ -269,7 +362,7 @@ float inheritedTraitValue(float fatherGene, float motherGene, float gestation, f
 float inheritGestation(float fatherGene, float motherGene, const ReproductionConfig& config){
     std::normal_distribution<float> mutation(0.0f, 0.5f);
 
-    return std::clamp((fatherGene + motherGene)*0.5f + mutation(gen), config.minGestation, config.maxGestation);
+    return std::clamp((randomFloat(0.0f,1.0f)<0.5f?fatherGene:motherGene) + mutation(gen), config.minGestation, config.maxGestation);
 }
 
 void logSimulation(std::ofstream& file, uint64_t frame, double simulationTime, RabbitManager& rabbits, FoxManager& foxes){
@@ -472,6 +565,8 @@ void drawAnimalInspector(GLFWwindow* window, AnimalHandle h, RabbitManager& rabb
 
     if(animal->dead){
         state = "Dead";
+    }else if(!isRabbit && animal->huntLock.target.index>=0 && animal->STATE==2){
+        state = "Hunting #"+std::to_string(animal->huntLock.target.index);
     }else if(animal->escapeTimer>0.0f){
         state = "Escaping";
     }else if(animal->restTimer>0.0f){
@@ -774,8 +869,8 @@ int main() {
     );
 
     //Make multiple Rabbits
-    int MAX_RABBIT_COUNT = static_cast<int>(spawnPoints.size());
-    int INITIAL_RABBIT_COUNT = std::min(100, MAX_RABBIT_COUNT);
+    int MAX_RABBIT_COUNT = std::max(512,static_cast<int>(spawnPoints.size()));
+    int INITIAL_RABBIT_COUNT = std::min(200,static_cast<int>(spawnPoints.size()));
     RabbitManager rabbits(Species::Rabbit, rabbitMesh, rabbitAnimation, MAX_RABBIT_COUNT, 0, 1);
 
     //Choose unique positions for the initial rabbit population
@@ -820,7 +915,7 @@ int main() {
 
     //Make multiple Foxes
     int MAX_FOX_COUNT = static_cast<int>(spawnPoints.size());
-    int INITIAL_FOX_COUNT = std::min(5, MAX_FOX_COUNT);
+    int INITIAL_FOX_COUNT = std::min(20, MAX_FOX_COUNT);
     FoxManager foxes(Species::Fox, foxMesh, foxAnimation, MAX_FOX_COUNT, 2, 3);
     //Choose unique positions for the initial fox population
     RandomIdPool foxSpawnPool(spawnPoints.size());
@@ -888,6 +983,7 @@ int main() {
     logSimulation(simulationLog,frame++,simulationTime,rabbits,foxes);
     //For deltatime calculations
     lastFrame = static_cast<float>(glfwGetTime());
+    glEnable(GL_DEPTH_TEST);
     while(!glfwWindowShouldClose(window)){
         float currentFrame = static_cast<float>(glfwGetTime());
         deltaTime = std::min(currentFrame-lastFrame,0.05f);
@@ -983,7 +1079,7 @@ int main() {
 
             if(flag.first==1){//Eat the carrot only if no other rabbit has claimed it
                 if(removeCarrots.insert(flag.second).second){
-                    rabbit->hunger -= randomFloat(0.7f,1.6f);
+                    rabbit->hunger = std::max(0.0f,rabbit->hunger-randomFloat(0.7f,1.6f));
                     rabbit->thirst += randomFloat(0.6f,0.9f);
                     std::cout<<"Rabbit "<<rabbit->locID<<" ate a carrot.\n";
                 }
@@ -1001,6 +1097,14 @@ int main() {
             }
         }
 
+        std::unordered_map<int,int> preyClaims;
+        for(int i:foxes.indices()){
+            auto* fox = foxes.get(foxes.handle(i));
+            if(!fox || fox->dead) continue;
+            auto* prey = rabbits.get(fox->huntLock.target);
+            if(prey && !prey->dead) preyClaims[fox->huntLock.target.index]++;
+        }
+
         //Update the states for all Foxes
         for(int i:foxes.indices()){
             AnimalHandle h = foxes.handle(i);
@@ -1008,14 +1112,10 @@ int main() {
             auto* female = foxes.getFemale(h);
             Animal* fox = foxes.get(h);
             if(!fox) continue;
-            auto flag = male?male->update(deltaTime,noiseMap,preySpatialMap,circularOffsets):female->update(deltaTime,noiseMap,preySpatialMap,circularOffsets);
+            HuntTarget lockedPrey = updateHuntTarget(*fox,rabbits,preyClaims,deltaTime);
+            auto flag = male?male->update(deltaTime,noiseMap,preySpatialMap,circularOffsets,lockedPrey):female->update(deltaTime,noiseMap,preySpatialMap,circularOffsets,lockedPrey);
             if(flag.first==1 || flag.first==2){//Hunt Rabbit
-                AnimalHandle prey = rabbits.handle(flag.second);
-                if(flag.first==1 && rabbits.getMale(prey)){
-                    huntEvents.push_back({h,prey});
-                }else if(flag.first==2 && rabbits.getFemale(prey)){
-                    huntEvents.push_back({h,prey});
-                }
+                if(lockedPrey.handle.index>=0) huntEvents.push_back({h,lockedPrey.handle});
             }else if(flag.first==5){//Try to Mate
                 AnimalHandle partner = foxes.handle(flag.second);
                 if(male){
@@ -1043,10 +1143,10 @@ int main() {
             //Check the actual positions instead of the old snapshot positions
             glm::vec3 diff = prey->transform.position - fox->transform.position;
             diff.y = 0.0f;
-            if(glm::dot(diff,diff)>0.25f) continue;
+            if(glm::dot(diff,diff)>FOX_HUNT_REACH_SQ) continue;
 
             //Reward only the first fox that successfully removes the prey
-            if(rabbits.remove(event.prey)){
+            if(!prey->dead){
                 //Kill the rabbit and allow its death animation to finish
                 prey->dead = true;
                 prey->STATE = 2;
@@ -1056,7 +1156,8 @@ int main() {
                 prey->animator->crossFade("Armature.001|Armature.001|Die",0.25f,false);
 
                 //Reward the fox
-                fox->hunger = std::max(0.0f,fox->hunger-randomFloat(4.8f,5.8f));
+                fox->hunger = std::max(0.0f,fox->hunger-randomFloat(4.0f,5.0f));
+                fox->huntLock.clear();
                 fox->thirst += randomFloat(0.2f,0.4f);
 
                 std::cout<<"Fox "<<fox->locID<<" caught Rabbit "<<prey->locID<<".\n";
@@ -1101,6 +1202,31 @@ int main() {
         simulationTime += deltaTime;
         logSimulation(simulationLog,frame++,simulationTime,rabbits,foxes);
         if(frame%300==0) simulationLog.flush();
+
+        static double nextBreedingReport = 10.0;
+        if(simulationTime>=nextBreedingReport){
+            nextBreedingReport = simulationTime+10.0;
+            auto reportBreeding = [](auto& animals,const char* species){
+                int readyMales = 0, readyFemales = 0, pregnantFemales = 0, requestsPossible = 0;
+                for(int i:animals.indices()){
+                    AnimalHandle h = animals.handle(i);
+                    Animal* animal = animals.get(h);
+                    if(!animal || animal->dead || animal->child) continue;
+                    auto* female = animals.getFemale(h);
+                    if(female && female->pregnant){
+                        pregnantFemales++;
+                        continue;
+                    }
+                    if(animal->reproductive_urge<=animal->REPRODUCTION_THRESHOLD) continue;
+                    if(female) readyFemales++;
+                    else readyMales++;
+                    if(animal->escapeTimer<=0.0f && animal->restTimer<=0.0f && animal->hunger<=1.25f*animal->HUNGER_THRESHOLD && animal->thirst<=1.25f*animal->THIRST_THRESHOLD) requestsPossible++;
+                }
+                std::cout<<species<<" breeding: urge ready M="<<readyMales<<" F="<<readyFemales<<", pregnant="<<pregnantFemales<<", need/timer eligible="<<requestsPossible<<"\n";
+            };
+            reportBreeding(rabbits,"Rabbit");
+            reportBreeding(foxes,"Fox");
+        }
 
        //Draw the HUD
         hud.beginFrame(window);
