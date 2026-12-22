@@ -23,6 +23,8 @@
 #include "gridSearch.h"
 #include<unordered_set>
 #include<set>
+#include <fstream>
+#include <iomanip>
 
 const int WINDOW_WIDTH = 1280;
 const int WINDOW_HEIGHT = 720;
@@ -150,8 +152,19 @@ bool resolveMating(Male& male, Female& female, AnimalHandle maleHandle, AnimalHa
     diff.y = 0;
     if(glm::dot(diff,diff)>0.25f) return false;
 
+    //Only allow one actual mating attempt per animal per frame
+    if(male.triedMating || female.triedMating) return false;
+
+    //Both animals participated in the mating attempt
+    male.triedMating = true;
+    female.triedMating = true;
+
     //Determine whether mating was successful
-    if(!tryMating(male,female)) return false;
+    if(!tryMating(male,female)){
+        male.matedSuccessfully = false;
+        female.matedSuccessfully = false;
+        return false;
+    }
 
     //Store Mate Handles
     male.matePartner = femaleHandle;
@@ -259,6 +272,304 @@ float inheritGestation(float fatherGene, float motherGene, const ReproductionCon
     return std::clamp((fatherGene + motherGene)*0.5f + mutation(gen), config.minGestation, config.maxGestation);
 }
 
+void logSimulation(std::ofstream& file, uint64_t frame, double simulationTime, RabbitManager& rabbits, FoxManager& foxes){
+    if(!file.is_open()) return;
+
+    //Write the frame and simulation time
+    file<<frame<<","<<simulationTime;
+
+    //Calculate and log the statistics for a species
+    auto logSpecies = [&](auto& animals){
+        int population = 0;
+        int males = 0;
+        int females = 0;
+        int children = 0;
+
+        double avgSpeed = 0.0;
+        double avgEyesight = 0.0;
+        double avgAttractiveness = 0.0;
+        double avgGestation = 0.0;
+
+        for(int i:animals.indices()){
+            AnimalHandle h = animals.handle(i);
+            Animal* animal = animals.get(h);
+
+            //Only consider living animals
+            if(!animal || animal->dead) continue;
+
+            population++;
+
+            if(animals.getMale(h)) males++;
+            else females++;
+
+            if(animal->child) children++;
+
+            //Accumulate the genes
+            avgSpeed += animal->speed;
+            avgEyesight += animal->eyesight;
+            avgAttractiveness += animal->attractiveness;
+            avgGestation += animal->gestation_period;
+        }
+
+        //Calculate the averages
+        if(population>0){
+            avgSpeed /= population;
+            avgEyesight /= population;
+            avgAttractiveness /= population;
+            avgGestation /= population;
+        }
+
+        //Write the statistics to the CSV file
+        file<<","<<population<<","<<males<<","<<females<<","<<children<<","<<avgSpeed<<","<<avgEyesight<<","<<avgAttractiveness<<","<<avgGestation;
+    };
+
+    logSpecies(rabbits);
+    logSpecies(foxes);
+
+    file<<"\n";
+}
+
+//Used for animal selection
+float raySphereIntersection(glm::vec3 origin, glm::vec3 direction, glm::vec3 center, float radius){
+    glm::vec3 offset = origin-center;
+
+    float b = glm::dot(offset,direction);
+    float c = glm::dot(offset,offset)-radius*radius;
+
+    float discriminant = b*b-c;
+
+    //The ray misses the sphere
+    if(discriminant<0.0f) return -1.0f;
+
+    float t = -b-std::sqrt(discriminant);
+
+    //Handle the camera being inside the sphere
+    if(t<0.0f) t = -b+std::sqrt(discriminant);
+
+    return t>=0.0f?t:-1.0f;
+}
+
+//Decide which animal was clicked
+AnimalHandle pickAnimal(GLFWwindow* window, const glm::mat4& projection, const glm::mat4& view, RabbitManager& rabbits, FoxManager& foxes){
+    double mouseX,mouseY;
+    glfwGetCursorPos(window,&mouseX,&mouseY);
+
+    int width,height;
+    glfwGetWindowSize(window,&width,&height);
+
+    if(width<=0 || height<=0) return {};
+    if(mouseX<0 || mouseY<0 || mouseX>=width || mouseY>=height) return {};
+
+    //Convert the mouse coordinates into Normalized Device Coordinates
+    float x = 2.0f*static_cast<float>(mouseX)/width-1.0f;
+    float y = 1.0f-2.0f*static_cast<float>(mouseY)/height;
+
+    //Convert from clip space to world space
+    glm::mat4 inverseVP = glm::inverse(projection*view);
+
+    glm::vec4 nearPoint = inverseVP*glm::vec4(x,y,-1.0f,1.0f);
+    glm::vec4 farPoint = inverseVP*glm::vec4(x,y,1.0f,1.0f);
+
+    nearPoint /= nearPoint.w;
+    farPoint /= farPoint.w;
+
+    //Calculate the world space ray
+    glm::vec3 rayOrigin = glm::vec3(nearPoint);
+    glm::vec3 rayDir = glm::normalize(glm::vec3(farPoint-nearPoint));
+
+    AnimalHandle selected;
+    float closestDistance = FLT_MAX;
+
+    //Check every animal belonging to a species
+    auto checkSpecies = [&](auto& animals,float adultScale,float adultRadius,float centerHeight){
+        for(int i:animals.indices()){
+            AnimalHandle h = animals.handle(i);
+            Animal* animal = animals.get(h);
+
+            if(!animal || animal->dead) continue;
+
+            //Adjust the bounding sphere for children
+            float scaleFactor = std::abs(animal->transform.scale.x)/adultScale;
+
+            float radius = adultRadius*scaleFactor;
+            glm::vec3 center = animal->transform.position+glm::vec3(0.0f,centerHeight*scaleFactor,0.0f);
+
+            //Check whether the mouse ray intersects the animal
+            float distance = raySphereIntersection(rayOrigin,rayDir,center,radius);
+
+            if(distance>=0.0f && distance<closestDistance){
+                closestDistance = distance;
+                selected = h;
+            }
+        }
+    };
+
+    checkSpecies(rabbits,0.003f,0.50f,0.28f);
+    checkSpecies(foxes,1.0f,0.85f,0.45f);
+
+    return selected;
+}
+
+//Get the animal object
+Animal* getSelectedAnimal(AnimalHandle h, RabbitManager& rabbits, FoxManager& foxes){
+    if(h.index<0) return nullptr;
+
+    if(h.species==Species::Rabbit){
+        return rabbits.get(h);
+    }else{
+        return foxes.get(h);
+    }
+}
+
+//Inspector Window handlers
+float inspectorX(int windowWidth){
+    return std::max(8.0f,static_cast<float>(windowWidth)-352.0f);
+}
+
+constexpr float INSPECTOR_WIDTH = 336.0f;
+constexpr float INSPECTOR_HEIGHT = 470.0f;
+constexpr float INSPECTOR_Y = 16.0f;
+
+std::string statNumber(float value){
+    std::ostringstream ss;
+    ss<<std::fixed<<std::setprecision(2)<<value;
+    return ss.str();
+}
+
+void drawAnimalInspector(GLFWwindow* window, AnimalHandle h, RabbitManager& rabbits, FoxManager& foxes){
+    Animal* animal = getSelectedAnimal(h,rabbits,foxes);
+
+    if(!animal) return;
+
+    //Determine the species and gender
+    bool isRabbit = h.species==Species::Rabbit;
+    bool male = isRabbit?rabbits.getMale(h)!=nullptr:foxes.getMale(h)!=nullptr;
+
+    std::string species = isRabbit?"Rabbit":"Fox";
+    std::string gender = male?"Male":"Female";
+
+    //Determine pregnancy status
+    bool pregnant = false;
+    float pregnancyTimer = 0.0f;
+
+    if(!male){
+        if(isRabbit){
+            auto* female = rabbits.getFemale(h);
+            pregnant = female->pregnant;
+            pregnancyTimer = female->pregnancyTimer;
+        }else{
+            auto* female = foxes.getFemale(h);
+            pregnant = female->pregnant;
+            pregnancyTimer = female->pregnancyTimer;
+        }
+    }
+
+    //Get the species specific gene ranges
+    const ReproductionConfig& config = isRabbit?rabbitReproduction:foxReproduction;
+
+    //Determine the current behavioural state
+    std::string state = "Idle";
+
+    if(animal->dead){
+        state = "Dead";
+    }else if(animal->escapeTimer>0.0f){
+        state = "Escaping";
+    }else if(animal->restTimer>0.0f){
+        state = "Resting";
+    }else if(isRabbit && animal->STATE==1){
+        state = "Running";
+    }else if(!isRabbit && animal->STATE==1){
+        state = "Walking";
+    }else if(!isRabbit && animal->STATE==2){
+        state = "Running";
+    }
+
+    //Get the window dimensions
+    int windowWidth,windowHeight;
+    glfwGetWindowSize(window,&windowWidth,&windowHeight);
+
+    float x = inspectorX(windowWidth);
+    float y = INSPECTOR_Y;
+    float width = INSPECTOR_WIDTH;
+    float padding = 14.0f;
+    float contentX = x+padding;
+    float contentWidth = width-2.0f*padding;
+
+    //Colors
+    glm::vec4 hungerColor(0.90f,0.60f,0.25f,1.0f);
+    glm::vec4 thirstColor(0.32f,0.65f,0.95f,1.0f);
+    glm::vec4 urgeColor(0.82f,0.42f,0.67f,1.0f);
+    glm::vec4 geneColor(0.40f,0.75f,0.58f,1.0f);
+    glm::vec4 pregnancyColor(0.68f,0.52f,0.90f,1.0f);
+
+    //Highlight dangerously high hunger
+    if(animal->hunger>=animal->HUNGER_DEATH_THRESHOLD*0.8f){
+        hungerColor = glm::vec4(0.95f,0.25f,0.25f,1.0f);
+    }
+
+    //Draw the inspector panel
+    hud.drawRect(x,y,width,INSPECTOR_HEIGHT,hud.style.panel);
+    hud.drawRect(x,y,width,2.0f,hud.style.accent);
+
+    //Title and current status
+    hud.drawText(gender+" "+species+" #"+std::to_string(h.index),contentX,y+15.0f,1.8f,hud.style.text);
+    hud.drawText(state+" | "+(animal->child?"Child":"Adult"),contentX,y+36.0f,1.25f,hud.style.muted);
+
+    float lineY = y+60.0f;
+
+    //Vital statistics
+    hud.drawText("VITAL STATISTICS",contentX,lineY,1.2f,hud.style.muted);
+    lineY += 22.0f;
+
+    hud.drawProgressBar("Hunger ("+statNumber(animal->HUNGER_THRESHOLD)+")",animal->hunger,animal->HUNGER_DEATH_THRESHOLD,contentX,lineY,contentWidth,hungerColor,animal->HUNGER_THRESHOLD);
+    lineY += 36.0f;
+
+    hud.drawProgressBar("Thirst ("+statNumber(animal->THIRST_THRESHOLD)+")",animal->thirst,animal->THIRST_THRESHOLD*2.0f,contentX,lineY,contentWidth,thirstColor,animal->THIRST_THRESHOLD);
+    lineY += 36.0f;
+
+    hud.drawProgressBar("Urge ("+statNumber(animal->REPRODUCTION_THRESHOLD)+")",animal->reproductive_urge,animal->REPRODUCTION_THRESHOLD*2.0f,contentX,lineY,contentWidth,urgeColor,animal->REPRODUCTION_THRESHOLD);
+    lineY += 40.0f;
+
+    //Genetic traits
+    hud.drawRect(contentX,lineY,contentWidth,1.0f,hud.style.border);
+    lineY += 10.0f;
+
+    hud.drawText("GENETIC TRAITS",contentX,lineY,1.2f,hud.style.muted);
+    lineY += 20.0f;
+
+    hud.drawProgressBar("Speed",animal->speed,config.maxSpeed,contentX,lineY,contentWidth,geneColor);
+    lineY += 34.0f;
+
+    hud.drawProgressBar("Eyesight",animal->eyesight,config.maxEyesight,contentX,lineY,contentWidth,geneColor);
+    lineY += 34.0f;
+
+    hud.drawProgressBar("Attractiveness",animal->attractiveness,10.0f,contentX,lineY,contentWidth,geneColor);
+    lineY += 34.0f;
+
+    hud.drawProgressBar("Gestation gene",animal->gestation_period,config.maxGestation,contentX,lineY,contentWidth,geneColor);
+    lineY += 38.0f;
+
+    //Additional state information
+    hud.drawRect(contentX,lineY,contentWidth,1.0f,hud.style.border);
+    lineY += 10.0f;
+
+    if(pregnant){
+        float elapsed = animal->gestation_period-pregnancyTimer;
+        hud.drawProgressBar("Pregnancy progress",elapsed,animal->gestation_period,contentX,lineY,contentWidth,pregnancyColor);
+    }else if(animal->child){
+        hud.drawText("Growth remaining: "+statNumber(animal->childTimer)+" s",contentX,lineY,1.25f,hud.style.text);
+    }else if(!male){
+        hud.drawText("Pregnancy: Not pregnant",contentX,lineY,1.25f,hud.style.muted);
+    }
+
+    lineY += 34.0f;
+
+    hud.drawText("Rest timer: "+statNumber(std::max(0.0f,animal->restTimer))+" s",contentX,lineY,1.25f,hud.style.text);
+    lineY += 17.0f;
+
+    hud.drawText("Escape timer: "+statNumber(std::max(0.0f,animal->escapeTimer))+" s",contentX,lineY,1.25f,hud.style.text);
+}
+
 int main() {
     if (!glfwInit()) {
         std::cout << "Failed to initialize GLFW" << std::endl;
@@ -285,6 +596,16 @@ int main() {
         glfwTerminate();
         return -1;
     }
+
+    //Initialize the simulation logger
+    std::ofstream simulationLog("simulation_log.csv");
+
+    simulationLog<<std::fixed<<std::setprecision(6);
+
+    simulationLog<<"Frame,Time,RabbitPopulation,RabbitMales,RabbitFemales,RabbitChildren,RabbitAvgSpeed,RabbitAvgEyesight,RabbitAvgAttractiveness,RabbitAvgGestation,FoxPopulation,FoxMales,FoxFemales,FoxChildren,FoxAvgSpeed,FoxAvgEyesight,FoxAvgAttractiveness,FoxAvgGestation\n";
+
+    uint64_t frame = 0;
+    double simulationTime = 0.0;
 
     std::vector<glm::vec3> vertices;
     std::vector<unsigned int> indices;
@@ -404,9 +725,6 @@ int main() {
 
     Shader shader("src/shader.vs", "src/shader.fs", false);
     Shader treeShader("src/tree.vs","src/tree.fs", false);
-
-    //Intialize the HUD
-    hud.init();
 
     //Load the Rabbit
     std::vector<glm::vec3> rabbitVertices;
@@ -559,12 +877,20 @@ int main() {
     //Hashing the Locations needed to lookup
     //Making the circular offsets for hash lookup
     auto circularOffsets = buildCircularOffsets(static_cast<int>(std::ceil(12.0f + 1.41421356237f))); // ceil(8.5f)
-    
+
+    //Intialize the HUD
+    hud.init();
+    //Inialize the animal inspector
+    AnimalHandle selectedAnimal;
+    bool leftMouseWasPressed = false;
+
+    //Log the initial population before starting the simulation
+    logSimulation(simulationLog,frame++,simulationTime,rabbits,foxes);
     //For deltatime calculations
     lastFrame = static_cast<float>(glfwGetTime());
     while(!glfwWindowShouldClose(window)){
         float currentFrame = static_cast<float>(glfwGetTime());
-        deltaTime = currentFrame - lastFrame;
+        deltaTime = std::min(currentFrame-lastFrame,0.05f);
         lastFrame = currentFrame;
 
         glfwPollEvents();
@@ -616,6 +942,28 @@ int main() {
         glBindVertexArray(carrot.vao);
         glDrawElementsInstanced(GL_TRIANGLES, carrot.indices.size(), GL_UNSIGNED_INT, nullptr, carrotInstanceData.size());
         glBindVertexArray(0);
+
+        //Handle animal selection
+        bool leftMousePressed = glfwGetMouseButton(window,GLFW_MOUSE_BUTTON_LEFT)==GLFW_PRESS;
+
+        if(hudMode && leftMousePressed && !leftMouseWasPressed && glfwGetInputMode(window,GLFW_CURSOR)==GLFW_CURSOR_NORMAL){
+            double mouseX,mouseY;
+            glfwGetCursorPos(window,&mouseX,&mouseY);
+
+            int windowWidth,windowHeight;
+            glfwGetWindowSize(window,&windowWidth,&windowHeight);
+
+            float panelX = inspectorX(windowWidth);
+
+            //Prevent clicks inside the inspector from selecting animals behind it
+            bool overInspector = getSelectedAnimal(selectedAnimal,rabbits,foxes)!=nullptr && mouseX>=panelX && mouseX<=panelX+INSPECTOR_WIDTH && mouseY>=INSPECTOR_Y && mouseY<=INSPECTOR_Y+INSPECTOR_HEIGHT;
+
+            if(!overInspector && !hud.wantsMouse()){
+                selectedAnimal = pickAnimal(window,projection,camera.GetViewMatrix(),rabbits,foxes);
+            }
+        }
+
+        leftMouseWasPressed = leftMousePressed;
 
         //For the next frame
         std::unordered_set<int> removeCarrots;
@@ -699,9 +1047,19 @@ int main() {
 
             //Reward only the first fox that successfully removes the prey
             if(rabbits.remove(event.prey)){
-                fox->hunger -= randomFloat(4.8f,5.8f);
+                //Kill the rabbit and allow its death animation to finish
+                prey->dead = true;
+                prey->STATE = 2;
+                prey->deathTimer = 4.0f;
+                prey->restTimer = 0.0f;
+                prey->escapeTimer = 0.0f;
+                prey->animator->crossFade("Armature.001|Armature.001|Die",0.25f,false);
+
+                //Reward the fox
+                fox->hunger = std::max(0.0f,fox->hunger-randomFloat(4.8f,5.8f));
                 fox->thirst += randomFloat(0.2f,0.4f);
-                std::cout<<"Fox "<<fox->locID<<" ate a rabbit.\n";
+
+                std::cout<<"Fox "<<fox->locID<<" caught Rabbit "<<prey->locID<<".\n";
             }
         }
 
@@ -739,16 +1097,31 @@ int main() {
         glBindBuffer(GL_ARRAY_BUFFER, carrotPos);
         glBufferSubData(GL_ARRAY_BUFFER, 0, carrotInstanceData.size()*sizeof(glm::vec4), carrotInstanceData.data());
 
+        //Log the simulation statistics
+        simulationTime += deltaTime;
+        logSimulation(simulationLog,frame++,simulationTime,rabbits,foxes);
+        if(frame%300==0) simulationLog.flush();
+
+       //Draw the HUD
         hud.beginFrame(window);
+
         std::ostringstream fps;
-        fps<<"FPS: "<< int(1/deltaTime);
-        glDisable(GL_DEPTH_TEST);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
-        hud.drawText(fps.str(),10,10,2.0f,glm::vec4(1.0f),WINDOW_WIDTH,WINDOW_HEIGHT);
-        glDisable(GL_BLEND);
-        glEnable(GL_DEPTH_TEST);
+        fps<<"FPS: "<<int(1.0f/std::max(deltaTime,0.000001f));
+
+        hud.drawText(fps.str(),10.0f,10.0f,2.0f,glm::vec4(1.0f));
+
+        //Display the current interaction mode
+        if(hudMode){
+            hud.drawText("Click an animal to inspect",10.0f,36.0f,1.25f,hud.style.muted);
+        }
+
+        //Draw the selected animal's statistics
+        if(getSelectedAnimal(selectedAnimal,rabbits,foxes)){
+            drawAnimalInspector(window,selectedAnimal,rabbits,foxes);
+        }else{
+            selectedAnimal = {};
+        }
+
         hud.endFrame();
         if (takeScreenshot) saveScreenshot(window);
         takeScreenshot = false;
@@ -758,6 +1131,7 @@ int main() {
     rabbits.cleanup();
     foxes.cleanup();
     hud.cleanup();
+    simulationLog.close();
     glfwTerminate();
     return 0;
 }

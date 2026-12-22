@@ -30,6 +30,23 @@
                 "isDefault": true
             },
             "detail": "Compiler: g++.exe"
+        },
+        {
+            "label": "Generate Simulation Graphs",
+            "type": "process",
+            "command": "py",
+            "args": [
+                "${workspaceFolder}/src/plot_simulation.py"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "shared",
+                "clear": true
+            }
         }
     ]
 }

@@ -19,7 +19,8 @@
                     "ignoreFailures": true
                 }
             ],
-            "preLaunchTask": "Build OpenGL Project"
+            "preLaunchTask": "Build OpenGL Project",
+            "postDebugTask": "Generate Simulation Graphs"
         }
     ]
 }

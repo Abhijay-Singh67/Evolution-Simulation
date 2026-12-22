@@ -806,6 +806,32 @@ void main(){
         requireFrame(); label(s,x,y,scale,scale,color);
     }
 
+    void drawProgressBar(const std::string& name, float value, float maxValue, float x, float y, float width, glm::vec4 color, float threshold = -1.0f){
+        requireFrame();
+
+        //Calculate the filled fraction
+        float fraction = maxValue>0.0f?std::clamp(value/maxValue,0.0f,1.0f):0.0f;
+
+        //Display the label and current value
+        std::string valueText = format(value,2)+" / "+format(maxValue,2);
+        float valueWidth = textWidth(valueText);
+
+        fittedText(name,x,y,width-valueWidth-8.0f,style.text);
+        text(valueText,x+width-valueWidth,y,style.muted);
+
+        //Draw the background and filled portion
+        rect({x,y+18.0f,width,9.0f},style.field);
+        rect({x,y+18.0f,width*fraction,9.0f},color);
+
+        //Draw the threshold marker
+        if(threshold>=0.0f && maxValue>0.0f){
+            float thresholdFraction = std::clamp(threshold/maxValue,0.0f,1.0f);
+            float markerX = x+width*thresholdFraction;
+
+            rect({markerX-1.0f,y+15.0f,2.0f,15.0f},style.text);
+        }
+    }
+
     // Stable, unique IDs required. "Mass##particle" displays only "Mass".
     // Each widget returns true when it changes the referenced value.
     bool sliderFloat(const std::string& name,float& value,float x,float y,float width,float min,float max,int precision=2) {

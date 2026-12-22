@@ -196,9 +196,12 @@ struct Animal{
         animator->crossFade(wanderAnim);
     }
 
-    bool move(glm::vec3 direction, float deltaTime,const std::vector<float>& noiseMap){
+    bool move(glm::vec3 direction, float deltaTime, const std::vector<float>& noiseMap, float speedMultiplier = 1.0f){
         direction.y = 0.0f;
-        glm::vec3 newPos = transform.position + direction*speed*deltaTime;
+        if(glm::dot(direction,direction)<1e-6f) return false;
+        direction = glm::normalize(direction);
+        glm::vec3 newPos = transform.position + direction*speed*speedMultiplier*deltaTime;
+
         if(!validPosition(newPos, noiseMap)) return false;
         transform.position = newPos;
         glm::vec3 up(0.0f, 1.0f, 0.0f);
@@ -356,31 +359,6 @@ struct MaleRabbit : public Animal{
         //Update the timer
         stateTimer -= deltaTime;
 
-        //Check for predators
-        if(res.foundMaleWolf || res.foundFemaleWolf){
-            glm::vec3 rel_pos;
-            if(res.closestFemaleWolfDistSq < res.closestMaleWolfDistSq){
-                rel_pos = res.closestFemaleWolfPos - transform.position;
-            }else{
-                rel_pos = res.closestMaleWolfPos - transform.position;
-            }
-            glm::vec3 dir = randomVector();
-            rel_pos.y=0;
-            dir.y=0;
-            if(glm::dot(rel_pos,dir)>0) dir = -dir;
-            //Run away from the fox
-            moveDir = dir;
-            STATE = 1;
-            escapeTimer = randomFloat(2,4);
-            animator->crossFade("Armature.001|Armature.001|Run");
-            if(!move(moveDir, deltaTime, noiseMap)){
-                STATE = 0;
-                stateTimer = 0.1f;
-                animator->crossFade("Armature.001|Armature.001|Idle");
-            }
-            return {0,0};
-        }
-
         //Make decision on what you want to do
         if(hunger>HUNGER_THRESHOLD){
             //Find Food
@@ -433,7 +411,7 @@ struct MaleRabbit : public Animal{
                     animator->crossFade("Armature.001|Armature.001|Idle");
                     //Drink water
                     //Decrease thirst
-                    thirst -= randomFloat(1.2, 1.7);
+                    thirst = std::max(0.0f, this->thirst - randomFloat(1.2, 1.7));
                     std::cout<<"Rabbit "<<this->locID<<" drank water.\n";
                 }
             }else if(stateTimer <= 0.0f){
@@ -462,7 +440,6 @@ struct MaleRabbit : public Animal{
                     stateTimer = randomFloat(1.5f, 2.0f);
                     animator->crossFade("Armature.001|Armature.001|Idle");
                     //Try to mate
-                    triedMating = true;
                     return {2, res.closestFemaleRabbitLocID};
                 }
             }else if(stateTimer <= 0.0f){
@@ -686,7 +663,7 @@ struct FemaleRabbit : public Animal{
                     animator->crossFade("Armature.001|Armature.001|Idle");
                     //Drink water
                     //Decrease thirst
-                    thirst -= randomFloat(1.2, 1.7);
+                    thirst = std::max(0.0f, thirst -  randomFloat(1.2, 1.7));
                     std::cout<<"Rabbit "<<this->locID<<" drank water.\n";
                 }
             }else if(stateTimer <= 0.0f){
@@ -715,7 +692,6 @@ struct FemaleRabbit : public Animal{
                     stateTimer = randomFloat(1.5f, 2.0f);
                     animator->crossFade("Armature.001|Armature.001|Idle");
                     //Try to mate
-                    triedMating = true;
                     return {2, res.closestMaleRabbitLocID};
                 }
             }else if(stateTimer <= 0.0f){
@@ -842,7 +818,7 @@ struct MaleFox : public Animal{
         }
         if(escapeTimer > 0.0f){
             escapeTimer -=deltaTime;
-            if(!move(moveDir, deltaTime, noiseMap)){
+            if(!move(moveDir, deltaTime, noiseMap, STATE==2?1.0f:0.45f)){
                 wander(1.5f, walk,1);
             }
             return {0,0};
@@ -860,12 +836,12 @@ struct MaleFox : public Animal{
                 if(res.foundMaleRabbit) maleDist = res.closestMaleRabbitDistSq;
                 if(res.foundFemaleRabbit) femaleDist = res.closestFemaleRabbitDistSq;
                 bool maleCloser = maleDist<femaleDist;
-                glm::vec3 dir = maleCloser?res.closestMaleRabbitPos:res.closestFemaleRabbitPos - transform.position;
+                glm::vec3 dir = (maleCloser?res.closestMaleRabbitPos:res.closestFemaleRabbitPos) - transform.position;
                 dir.y = 0;//Make sure since rabbit can be at some y offset
                 //Move in the direction of food
                 if((maleCloser?maleDist:femaleDist)>0.25f){//Rabbit is far
                     moveDir = glm::normalize(dir);
-                    STATE = 1;
+                    STATE = 2;
                     animator->crossFade(run);
                     glm::vec3 newPos = transform.position + moveDir * speed * deltaTime;
                     if(!validPosition(newPos, noiseMap)){
@@ -911,7 +887,7 @@ struct MaleFox : public Animal{
                     animator->crossFade(idle);
                     //Drink water
                     //Decrease thirst
-                    thirst -= randomFloat(1.2, 1.7);
+                    thirst = std::max(0.0f, thirst -  randomFloat(1.2, 1.7));
                     std::cout<<"Fox "<<this->locID<<" drank water.\n";
                 }
             }else if(stateTimer <= 0.0f){
@@ -927,7 +903,7 @@ struct MaleFox : public Animal{
                 //Move in the direction of the female
                 if(res.closestFemaleWolfDistSq > 0.25f){//Female is far away
                     moveDir = glm::normalize(dir);
-                    STATE = 1;
+                    STATE = 2;
                     animator->crossFade(run);
                     glm::vec3 newPos = transform.position + moveDir * speed * deltaTime;
                     if(!validPosition(newPos, noiseMap)){
@@ -940,7 +916,6 @@ struct MaleFox : public Animal{
                     stateTimer = randomFloat(1.5f, 2.0f);
                     animator->crossFade(idle);
                     //Try to mate
-                    triedMating = true;
                     return {5, res.closestFemaleWolfLocID};//Fox mating request
                 }
             }else if(stateTimer <= 0.0f){
@@ -957,12 +932,16 @@ struct MaleFox : public Animal{
                     wander(1.5f, walk, 1);
                 }else if(rand>2){
                     //Sit
+                    STATE = 0;
                     restTimer = 2.0f;
                     animator->crossFade(sit);
+                    return {0,0};
                 }else if(rand>1){
                     //Jump
+                    STATE = 0;
                     restTimer = 6.0f;
-                    animator->crossFade(jump);
+                    animator->crossFade(jump,0.25f,false);
+                    return {0,0};
                 }else{
                     //Idle
                     STATE = 0;
@@ -976,7 +955,7 @@ struct MaleFox : public Animal{
         if(STATE == 1){
             animator->crossFade(walk);
 
-            if(!move(moveDir, deltaTime, noiseMap)){
+            if(!move(moveDir, deltaTime, noiseMap, 0.45f)){
                 STATE = 0;
                 stateTimer = 0.5f;
                 animator->crossFade(idle);
@@ -999,7 +978,7 @@ struct MaleFox : public Animal{
     void updateMetabolism(float deltaTime, float pregnancyProgress = 0.0f){
         float speedFactor = speed / 4.0f;
         speedFactor *= speedFactor;
-        float activity = (STATE == 1) ? 1.0f : 0.0f;
+        float activity = (STATE==2)?1.0f:(STATE==1?0.45f:0.0f);
         float growth = child ? 1.0f : 0.0f;
         float hungerRate = 0.08f + 0.025f * activity * speedFactor + 0.08f * growth+ 0.25f * pregnancyProgress;
         float thirstRate = 0.018f+ 0.008f * activity * speedFactor+ 0.02f * growth+ 0.08f * pregnancyProgress;
@@ -1116,7 +1095,7 @@ struct FemaleFox : public Animal{
         }
         if(escapeTimer > 0.0f){
             escapeTimer -=deltaTime;
-            if(!move(moveDir, deltaTime, noiseMap)){
+            if(!move(moveDir, deltaTime, noiseMap, STATE==2?1.0f:0.45f)){
                 wander(1.5f, walk,1);
             }
             return {0,0};
@@ -1134,12 +1113,12 @@ struct FemaleFox : public Animal{
                 if(res.foundMaleRabbit) maleDist = res.closestMaleRabbitDistSq;
                 if(res.foundFemaleRabbit) femaleDist = res.closestFemaleRabbitDistSq;
                 bool maleCloser = maleDist<femaleDist;
-                glm::vec3 dir = maleCloser?res.closestMaleRabbitPos:res.closestFemaleRabbitPos - transform.position;
+                glm::vec3 dir = (maleCloser?res.closestMaleRabbitPos:res.closestFemaleRabbitPos) - transform.position;
                 dir.y = 0;//Make sure since rabbit can be at some y offset
                 //Move in the direction of food
                 if((maleCloser?maleDist:femaleDist)>0.25f){//Rabbit is far
                     moveDir = glm::normalize(dir);
-                    STATE = 1;
+                    STATE = 2;
                     animator->crossFade(run);
                     glm::vec3 newPos = transform.position + moveDir * speed * deltaTime;
                     if(!validPosition(newPos, noiseMap)){
@@ -1185,14 +1164,14 @@ struct FemaleFox : public Animal{
                     animator->crossFade(idle);
                     //Drink water
                     //Decrease thirst
-                    thirst -= randomFloat(1.2, 1.7);
+                    thirst = std::max(0.0f, thirst - randomFloat(1.2, 1.7));
                     std::cout<<"Fox "<<this->locID<<" drank water.\n";
                 }
             }else if(stateTimer <= 0.0f){
                 //Look for water randomly
                 wander(1.5f, walk,1);
             }
-        }else if(reproductive_urge>REPRODUCTION_THRESHOLD){
+        }else if(!pregnant && !child && reproductive_urge>REPRODUCTION_THRESHOLD){
             //Find Partner
             //Look to see if there is a male in eyesight
             if(res.foundMaleWolf){
@@ -1201,7 +1180,7 @@ struct FemaleFox : public Animal{
                 //Move in the direction of the male
                 if(res.closestMaleWolfDistSq > 0.25f){//male is far away
                     moveDir = glm::normalize(dir);
-                    STATE = 1;
+                    STATE = 2;
                     animator->crossFade(run);
                     glm::vec3 newPos = transform.position + moveDir * speed * deltaTime;
                     if(!validPosition(newPos, noiseMap)){
@@ -1214,7 +1193,6 @@ struct FemaleFox : public Animal{
                     stateTimer = randomFloat(1.5f, 2.0f);
                     animator->crossFade(idle);
                     //Try to mate
-                    triedMating = true;
                     return {5, res.closestMaleWolfLocID};//Fox mating request
                 }
             }else if(stateTimer <= 0.0f){
@@ -1231,12 +1209,16 @@ struct FemaleFox : public Animal{
                     wander(1.5f, walk, 1);
                 }else if(rand>2){
                     //Sit
+                    STATE = 0;
                     restTimer = 2.0f;
                     animator->crossFade(sit);
+                    return {0,0};
                 }else if(rand>1){
                     //Jump
+                    STATE = 0;
                     restTimer = 6.0f;
-                    animator->crossFade(jump);
+                    animator->crossFade(jump,0.25f,false);
+                    return {0,0};
                 }else{
                     //Idle
                     STATE = 0;
@@ -1250,7 +1232,7 @@ struct FemaleFox : public Animal{
         if(STATE == 1){
             animator->crossFade(walk);
 
-            if(!move(moveDir, deltaTime, noiseMap)){
+            if(!move(moveDir, deltaTime, noiseMap, 0.45)){
                 STATE = 0;
                 stateTimer = 0.5f;
                 animator->crossFade(idle);
@@ -1273,7 +1255,7 @@ struct FemaleFox : public Animal{
     void updateMetabolism(float deltaTime, float pregnancyProgress = 0.0f){
         float speedFactor = speed / 4.0f;
         speedFactor *= speedFactor;
-        float activity = (STATE == 1) ? 1.0f : 0.0f;
+        float activity = (STATE==2)?1.0f:(STATE==1?0.45f:0.0f);
         float growth = child ? 1.0f : 0.0f;
         float hungerRate = 0.08f + 0.025f * activity * speedFactor + 0.08f * growth+ 0.25f * pregnancyProgress;
         float thirstRate = 0.018f+ 0.008f * activity * speedFactor+ 0.02f * growth+ 0.08f * pregnancyProgress;
